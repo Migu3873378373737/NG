@@ -26,6 +26,7 @@
 #include "ng_value.h"
 #include "ng_cripto.h"
 #include "ng_ws.h"
+#include "ng_http_client.h"
 
 #ifdef _WIN32
 #include "../compat/windows/net_compat.h"
@@ -382,10 +383,263 @@ typedef struct {
     uint8_t payload[1024]; size_t payload_n;
     uint8_t user_agent[256]; size_t user_agent_n;
     uint8_t web_info[32]; size_t web_info_n;
+    uint8_t dprd[512]; size_t dprd_n;
     int key_index;
     int paired;
 } Creds;
 static Creds C;
+
+/* ------------------------------------------------------------------
+ * Versao do WhatsApp Web (solucao da Baileys contra HTTP 405 / client_too_old)
+ *
+ * A Baileys resolve a versao DINAMICAMENTE em cada conexao:
+ *   - fetchLatestWaWebVersion(): le `client_revision` de
+ *     https://web.whatsapp.com/sw.js e anuncia [2,3000,client_revision];
+ *   - fetchLatestBaileysVersion(): fallback pelo raw.githubusercontent.com;
+ *   - caso contrario usa a versao embutida.
+ *
+ * Historicamente @wacore usava o patch fixo 1043857760, que o WhatsApp
+ * passou a recusar com <failure reason="405">. Aqui a versao vira dinamica.
+ *
+ * Sobrescrita manual (pin):
+ *   NG_WACORE_WA_VERSION="2.3000.1056491763"
+ *   NG_WACORE_WA_MAJOR / NG_WACORE_WA_MINOR / NG_WACORE_WA_PATCH
+ * Desligar rede: NG_WACORE_WA_NO_FETCH=1
+ * Timeout: NG_WACORE_WA_FETCH_TIMEOUT_MS=15000
+ * URLs customizaveis: NG_WACORE_WA_WEB_URL / NG_WACORE_BAILEYS_URL
+ * ------------------------------------------------------------------ */
+#define WC_APP_DEFAULT_MAJOR 2u
+#define WC_APP_DEFAULT_MINOR 3000u
+/* Patch embutido (fallback). Valor inicial = Baileys bundled [2,3000,1056491763]. */
+#define WC_APP_DEFAULT_PATCH 1056491763u
+
+static uint32_t W_APP_MAJOR = WC_APP_DEFAULT_MAJOR;
+static uint32_t W_APP_MINOR = WC_APP_DEFAULT_MINOR;
+static uint32_t W_APP_PATCH = WC_APP_DEFAULT_PATCH;
+static int W_VERSION_RESOLVED = 0;
+static int W_VERSION_PINNED = 0;
+static int W_VERSION_NEEDS_REFRESH = 0;
+
+static const char *WC_WA_WEB_URL_DEFAULT = "https://web.whatsapp.com/sw.js";
+static const char *WC_BAILEYS_URL_DEFAULT =
+    "https://raw.githubusercontent.com/WhiskeySockets/Baileys/master/src/Defaults/index.ts";
+
+/* ------------------------------------------------------------------
+ * WhatsApp Web version (Baileys 405 fix)
+ * ------------------------------------------------------------------ */
+
+static int wc_env_set(const char *name) {
+    const char *v = getenv(name);
+    return v && v[0] && strcmp(v, "0") != 0 && strcmp(v, "false") != 0;
+}
+
+static int wc_parse_version3(const char *s, uint32_t *maj, uint32_t *min, uint32_t *patch) {
+    if (!s) return 0;
+    while (*s && !isdigit((unsigned char)*s)) s++;
+    if (!isdigit((unsigned char)*s)) return 0;
+    char *end = NULL;
+    unsigned long a = strtoul(s, &end, 10);
+    if (!end || *end != '.') return 0;
+    unsigned long b = strtoul(end + 1, &end, 10);
+    if (!end || *end != '.') return 0;
+    unsigned long c = strtoul(end + 1, &end, 10);
+    *maj = (uint32_t)a; *min = (uint32_t)b; *patch = (uint32_t)c;
+    return 1;
+}
+
+/* Baileys regex: /\\?"client_revision\\?":\s*(\d+)/ */
+static int wc_parse_client_revision(const char *data, uint32_t *revision) {
+    if (!data || !revision) return 0;
+    const char *p = strstr(data, "client_revision");
+    if (!p) return 0;
+    p += strlen("client_revision");
+    /* Pula \\ " ' : = e espacos ao redor. */
+    while (*p == '\\' || *p == '"' || *p == '\'' || *p == ':' || *p == '=' ||
+           isspace((unsigned char)*p)) p++;
+    if (!isdigit((unsigned char)*p)) return 0;
+    unsigned long v = strtoul(p, NULL, 10);
+    if (v == 0 || v > 0x7fffffffUL) return 0;
+    *revision = (uint32_t)v;
+    return 1;
+}
+
+/* Baileys fetchLatestBaileysVersion: procura `const version = [a, b, c]`. */
+static int wc_parse_baileys_version(const char *data, uint32_t *maj, uint32_t *min, uint32_t *patch) {
+    if (!data) return 0;
+    const char *p = strstr(data, "const version =");
+    if (!p) p = strstr(data, "const version=");
+    if (!p) return 0;
+    p = strchr(p, '[');
+    if (!p) return 0;
+    p++;
+    char *end = NULL;
+    unsigned long a = strtoul(p, &end, 10);
+    if (!end || *end != ',') return 0;
+    unsigned long b = strtoul(end + 1, &end, 10);
+    if (!end || *end != ',') return 0;
+    unsigned long c = strtoul(end + 1, &end, 10);
+    *maj = (uint32_t)a; *min = (uint32_t)b; *patch = (uint32_t)c;
+    return 1;
+}
+
+static int wc_http_get_text(const char *url, long timeout_ms, char **body_out, size_t *len_out) {
+    if (!url || !*url || !body_out) return 0;
+    *body_out = NULL; if (len_out) *len_out = 0;
+    const char *hk[] = { "sec-fetch-site", "user-agent" };
+    const char *hv[] = {
+        "none",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    };
+    NGHttpResponse *resp = ng_http_request("GET", url, hk, hv, 2, NULL, 0, timeout_ms);
+    if (!resp) return 0;
+    int ok = resp->status_code >= 200 && resp->status_code < 300 && resp->body;
+    if (ok) {
+        size_t n = resp->body_len;
+        char *copy = (char *)malloc(n + 1);
+        if (copy) {
+            memcpy(copy, resp->body, n);
+            copy[n] = 0;
+            *body_out = copy;
+            if (len_out) *len_out = n;
+        } else ok = 0;
+    }
+    ng_http_response_free(resp);
+    return ok;
+}
+
+/* Resolve a versao do WhatsApp Web uma vez; re-resolve apos 405. */
+static void wc_resolve_wa_web_version(void) {
+    if (W_VERSION_RESOLVED && !W_VERSION_NEEDS_REFRESH) return;
+    W_VERSION_NEEDS_REFRESH = 0;
+
+    /* 1) Pin manual. */
+    const char *pin = getenv("NG_WACORE_WA_VERSION");
+    uint32_t maj, min, patch;
+    if (wc_parse_version3(pin, &maj, &min, &patch)) {
+        W_APP_MAJOR = maj; W_APP_MINOR = min; W_APP_PATCH = patch;
+        W_VERSION_PINNED = 1; W_VERSION_RESOLVED = 1;
+        WC_DBG("WA version pinned %u.%u.%u", W_APP_MAJOR, W_APP_MINOR, W_APP_PATCH);
+        return;
+    }
+    const char *eMaj = getenv("NG_WACORE_WA_MAJOR");
+    const char *eMin = getenv("NG_WACORE_WA_MINOR");
+    const char *ePatch = getenv("NG_WACORE_WA_PATCH");
+    if (eMaj && eMin && ePatch && isdigit((unsigned char)eMaj[0]) &&
+        isdigit((unsigned char)eMin[0]) && isdigit((unsigned char)ePatch[0])) {
+        W_APP_MAJOR = (uint32_t)strtoul(eMaj, NULL, 10);
+        W_APP_MINOR = (uint32_t)strtoul(eMin, NULL, 10);
+        W_APP_PATCH = (uint32_t)strtoul(ePatch, NULL, 10);
+        W_VERSION_PINNED = 1; W_VERSION_RESOLVED = 1;
+        WC_DBG("WA version pinned env %u.%u.%u", W_APP_MAJOR, W_APP_MINOR, W_APP_PATCH);
+        return;
+    }
+
+    /* Volta ao embutido antes de re-resolver. */
+    W_APP_MAJOR = WC_APP_DEFAULT_MAJOR;
+    W_APP_MINOR = WC_APP_DEFAULT_MINOR;
+    W_APP_PATCH = WC_APP_DEFAULT_PATCH;
+
+    if (!wc_env_set("NG_WACORE_WA_NO_FETCH")) {
+        long timeout = 15000;
+        const char *to = getenv("NG_WACORE_WA_FETCH_TIMEOUT_MS");
+        if (to && isdigit((unsigned char)to[0])) timeout = strtol(to, NULL, 10);
+        if (timeout < 1000) timeout = 1000;
+        if (timeout > 120000) timeout = 120000;
+
+        /* 2) Baileys fetchLatestWaWebVersion(): live web.whatsapp.com/sw.js */
+        const char *web_url = getenv("NG_WACORE_WA_WEB_URL");
+        if (!web_url || !*web_url) web_url = WC_WA_WEB_URL_DEFAULT;
+        char *body = NULL;
+        uint32_t rev = 0;
+        if (wc_http_get_text(web_url, timeout, &body, NULL) &&
+            wc_parse_client_revision(body, &rev)) {
+            W_APP_MAJOR = 2; W_APP_MINOR = 3000; W_APP_PATCH = rev;
+            WC_DBG("WA version live sw.js %u.%u.%u", W_APP_MAJOR, W_APP_MINOR, W_APP_PATCH);
+        }
+        free(body); body = NULL;
+
+        /* 3) Baileys fetchLatestBaileysVersion(): raw.githubusercontent.com */
+        if (W_APP_PATCH == WC_APP_DEFAULT_PATCH) {
+            const char *baileys_url = getenv("NG_WACORE_BAILEYS_URL");
+            if (!baileys_url || !*baileys_url) baileys_url = WC_BAILEYS_URL_DEFAULT;
+            uint32_t bmaj = 0, bmin = 0, bpatch = 0;
+            if (wc_http_get_text(baileys_url, timeout, &body, NULL) &&
+                wc_parse_baileys_version(body, &bmaj, &bmin, &bpatch)) {
+                W_APP_MAJOR = bmaj; W_APP_MINOR = bmin; W_APP_PATCH = bpatch;
+                WC_DBG("WA version Baileys %u.%u.%u", W_APP_MAJOR, W_APP_MINOR, W_APP_PATCH);
+            }
+            free(body); body = NULL;
+        }
+    }
+
+    /* 4) fallback embutido [2,3000,WC_APP_DEFAULT_PATCH] */
+    W_VERSION_RESOLVED = 1;
+    WC_DBG("WA version efetiva %u.%u.%u", W_APP_MAJOR, W_APP_MINOR, W_APP_PATCH);
+}
+
+/* Reconstroi o protobuf UserAgent com a versao atual (campo2 = appVersion). */
+static int wc_rebuild_user_agent(void) {
+    B app = {0}, ua = {0};
+    pb_int(&app, 1, W_APP_MAJOR);
+    pb_int(&app, 2, W_APP_MINOR);
+    pb_int(&app, 3, W_APP_PATCH);
+    pb_int(&ua, 1, 14);                 /* PlatformType.WEB */
+    pb_bytes(&ua, 2, app.p, app.n);     /* appVersion */
+    pb_str(&ua, 3, "000");              /* mcc */
+    pb_str(&ua, 4, "000");              /* mnc */
+    pb_str(&ua, 5, "0.1");              /* osVersion */
+    pb_str(&ua, 7, "Desktop");          /* device */
+    pb_str(&ua, 8, "0.1");              /* osBuildNumber */
+    pb_int(&ua, 10, 0);                 /* releaseChannel stable */
+    pb_str(&ua, 11, "en");              /* localeLanguageIso6391 */
+    pb_str(&ua, 12, "US");              /* localeCountryIso31661Alpha2 */
+    int ok = 0;
+    if (!app.erro && !ua.erro && ua.n <= sizeof C.user_agent) {
+        memcpy(C.user_agent, ua.p, ua.n);
+        C.user_agent_n = ua.n;
+        ok = 1;
+    }
+    b_free(&app); b_free(&ua);
+    return ok ? 0 : -1;
+}
+
+/* Recupera DevicePairingRegistrationData (campo 19) de um ClientPayload salvo. */
+static void wc_extract_dprd_from_payload(void) {
+    if (C.dprd_n || !C.payload_n) return;
+    PB pb;
+    if (pb_decode(C.payload, C.payload_n, &pb) != 0) return;
+    for (int i = 0; i < pb.n; i++) {
+        if (pb.e[i].field == 19 && pb.e[i].wt == 2 && pb.e[i].n <= sizeof C.dprd) {
+            memcpy(C.dprd, pb.e[i].p, pb.e[i].n);
+            C.dprd_n = pb.e[i].n;
+            return;
+        }
+    }
+}
+
+/* Reconstroi o ClientPayload de registracao/pareamento com a versao atual. */
+static int wc_rebuild_payload(void) {
+    if (wc_rebuild_user_agent() != 0) return -1;
+    wc_extract_dprd_from_payload();
+    B pay = {0};
+    pb_int(&pay, 3, 0);
+    pb_bytes(&pay, 5, C.user_agent, C.user_agent_n);
+    pb_bytes(&pay, 6, C.web_info, C.web_info_n);
+    pb_int(&pay, 12, 1);
+    pb_int(&pay, 13, 1);
+    if (C.dprd_n) pb_bytes(&pay, 19, C.dprd, C.dprd_n);
+    pb_int(&pay, 33, 0);
+    int ok = 0;
+    if (!pay.erro && pay.n <= sizeof C.payload) {
+        memcpy(C.payload, pay.p, pay.n);
+        C.payload_n = pay.n;
+        ok = 1;
+    }
+    b_free(&pay);
+    return ok ? 0 : -1;
+}
+
+
 
 static int mkdir_p(const char *path) {
     char tmp[WC_DIR_MAX];
@@ -490,6 +744,11 @@ static int creds_load(void) {
         if (q && n <= sizeof C.web_info) { memcpy(C.web_info, q, n); C.web_info_n = n; }
         free(q);
     }
+    if (jget(j, "_dprd", hx, sizeof hx)) {
+        uint8_t *q = unhex(hx, &n);
+        if (q && n <= sizeof C.dprd) { memcpy(C.dprd, q, n); C.dprd_n = n; }
+        free(q);
+    }
     long l = 0;
     if (jget_num(j, "key_index", &l)) C.key_index = (int)l;
 #undef LOADHEX
@@ -520,8 +779,9 @@ static int creds_save(void) {
     char *payload = tohex(C.payload, C.payload_n);
     char *ua = tohex(C.user_agent, C.user_agent_n);
     char *wi = tohex(C.web_info, C.web_info_n);
+    char *dprd = tohex(C.dprd, C.dprd_n);
     FILE *f = fopen(tmp, "wb");
-    if (!f) { for (int i = 0; i < 12; i++) free(hexes[i]); free(payload); free(ua); free(wi); return -1; }
+    if (!f) { for (int i = 0; i < 12; i++) free(hexes[i]); free(payload); free(ua); free(wi); free(dprd); return -1; }
     fprintf(f, "{\n");
     fprintf(f, "  \"jid\": \"%s\",\n  \"lid\": \"%s\",\n", C.jid, C.lid);
     fprintf(f, "  \"noise_priv\": \"%s\",\n  \"noise_pub\": \"%s\",\n", hexes[0], hexes[1]);
@@ -533,12 +793,13 @@ static int creds_save(void) {
     fprintf(f, "  \"account\": \"%s\",\n  \"account_full\": \"%s\",\n", hexes[9], hexes[10]);
     fprintf(f, "  \"payload\": \"%s\",\n", payload ? payload : "");
     fprintf(f, "  \"_user_agent\": \"%s\",\n  \"_web_info\": \"%s\",\n", ua ? ua : "", wi ? wi : "");
+    fprintf(f, "  \"_dprd\": \"%s\",\n", dprd ? dprd : "");
     fprintf(f, "  \"key_index\": %d\n}\n", C.key_index);
     fclose(f);
     chmod(tmp, 0600);
     rename(tmp, path);
     for (int i = 0; i < 12; i++) free(hexes[i]);
-    free(payload); free(ua); free(wi);
+    free(payload); free(ua); free(wi); free(dprd);
     return 0;
 }
 
@@ -571,9 +832,9 @@ static int make_creds(void) {
        field5="0.1", field7="Desktop", field8="0.1", field10=0,
        field11="en", field12="US" } */
     B app = {0}, ua = {0}, wi = {0}, props = {0}, devprops = {0}, dprd = {0}, pay = {0};
-    pb_int(&app, 1, 2);
-    pb_int(&app, 2, 3000);
-    pb_int(&app, 3, 1043857760);
+    pb_int(&app, 1, W_APP_MAJOR);
+    pb_int(&app, 2, W_APP_MINOR);
+    pb_int(&app, 3, W_APP_PATCH);
     pb_int(&ua, 1, 14);
     pb_bytes(&ua, 2, app.p, app.n);
     pb_str(&ua, 3, "000");
@@ -612,6 +873,10 @@ static int make_creds(void) {
     pb_bytes(&dprd, 6, sig, 64);
     pb_bytes(&dprd, 7, bh, 16);
     pb_bytes(&dprd, 8, devprops.p, devprops.n);
+
+    /* Guarda o DevicePairingRegistrationData para reconstruir o ClientPayload
+       com a versao atual (fix 405 / Baileys). */
+    if (dprd.n <= sizeof C.dprd) { memcpy(C.dprd, dprd.p, dprd.n); C.dprd_n = dprd.n; }
 
     pb_int(&pay, 3, 0);
     pb_bytes(&pay, 5, ua.p, ua.n);
@@ -2066,6 +2331,21 @@ static int wc_connect(void) {
     err_set("");
     st_set("conectando");
     WC_DBG("conectando websocket");
+    /* Baileys 405 fix: resolver a versao do WhatsApp Web a cada conexao e
+       reconstruir o ClientPayload com appVersion atual. */
+    wc_resolve_wa_web_version();
+    if (C.paired) {
+        if (wc_rebuild_user_agent() != 0) {
+            err_set("falha ao montar userAgent com versao atual");
+            wc_close_conn(); st_set("desconectado"); W_NEXT_CONNECT = wc_now_ms() + 3000; return -1;
+        }
+    } else {
+        if (wc_rebuild_payload() != 0) {
+            err_set("falha ao montar ClientPayload com versao atual");
+            wc_close_conn(); st_set("desconectado"); W_NEXT_CONNECT = wc_now_ms() + 3000; return -1;
+        }
+    }
+    W_PAYLOAD_N = 0;
     W_WS = ng_ws_c_connect("wss://web.whatsapp.com/ws/chat", "https://web.whatsapp.com",
                            "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
                            12000);
@@ -2843,6 +3123,18 @@ static void on_node(NGTable *n) {
         err_set(reason ? reason : "login recusado");
         wc_close_conn();
         st_set("desconectado");
+        /* Baileys 405 (client_too_old): versao do WhatsApp Web obsoleta.
+           Re-resolve a versao (fetchLatestWaWebVersion) e reconecta; NAO mata
+           o bot. Pin manual via NG_WACORE_WA_VERSION nao e sobrescrito. */
+        if (reason && (!strcmp(reason, "405") || !strcmp(reason, "client_too_old"))) {
+            err_set("405 (client_too_old): versao do WhatsApp Web obsoleta; "
+                    "re-resolvendo versao (Baileys fetchLatestWaWebVersion) e reconectando. "
+                    "Pin manual: NG_WACORE_WA_VERSION=2.3000.NNN");
+            if (!W_VERSION_PINNED) { W_VERSION_NEEDS_REFRESH = 1; W_VERSION_RESOLVED = 0; }
+            W_BACKOFF_MS = 1000;
+            wc_reagendar();
+            return;
+        }
         /* 503/504 sao transitorios: nao matam o bot, tentam de novo com backoff. */
         if (reason && (!strcmp(reason, "503") || !strcmp(reason, "504"))) {
             wc_reagendar();
@@ -2978,6 +3270,11 @@ static NGValue f_iniciar(NGInterpreter *interp, NGValue *a, size_t n) {
     snprintf(C.dir, sizeof C.dir, "%s", dir);
     if (mkdir_p(C.dir) != 0) return ng_val_bool(false);
     int loaded = creds_load();
+    /* Resolve a versao do WhatsApp Web antes de criar/carregar credenciais. */
+    W_VERSION_NEEDS_REFRESH = 1;
+    W_VERSION_PINNED = 0;
+    W_VERSION_RESOLVED = 0;
+    wc_resolve_wa_web_version();
     if (force || !loaded) {
         if (make_creds() != 0) return ng_val_bool(false);
         snprintf(C.dir, sizeof C.dir, "%s", dir);
