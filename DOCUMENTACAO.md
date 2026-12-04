@@ -34,6 +34,7 @@
 17. [Perguntas frequentes](#17-perguntas-frequentes)
 18. [NG-Graphics (Nexus Core) — motor gráfico](#18-ng-graphics-nexus-core--motor-gráfico)
 19. [O que mudou na versão 4.0](#19-o-que-mudou-na-versão-40)
+20. [Licença](#20-licença)
 
 ---
 
@@ -952,6 +953,18 @@ O funcionamento passo a passo do motor está em
   `NG_REPL_VERSION`, `NG_NEXUS_VERSAO`) e nesta documentação.
 - Nova documentação dedicada: **NG-GRAPHICS.md**.
 - Novo teste de equivalência AST × bytecode: **`testes/test_bytecode.sh`**.
+
+---
+
+## 20. Licença
+
+A NG é distribuída sob a **Licença MIT**. Veja o arquivo [`LICENSE`](LICENSE).
+
+Copyright (c) 2026 **Miguel Antonio Olicruvinel (Migu3873378373737)** — Grupo Kaliax.
+
+A licença permite usar, copiar, modificar, publicar, distribuir e vender o
+software, desde que o aviso de copyright e a permissão sejam mantidos. O
+software é fornecido **“como está”**, sem garantias de qualquer tipo.
 
 ---
 

@@ -9,3 +9,17 @@ bin/ng
 *.zip
 *.sqlite3
 *.patch
+
+# Benchmarks de outras linguagens (comparativos locais; fora do projeto NG)
+/benchmark.js
+/benchmark.lua
+/benchmark.py
+/benchmark_*.js
+/benchmark_*.lua
+/benchmark_*.py
+/benchmark_*.rs
+/benchmark_*.go
+/benchmark_*.java
+/benchmark_*.rb
+/benchmark_*.php
+/benchmark_*.ts

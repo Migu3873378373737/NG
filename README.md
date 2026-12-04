@@ -451,3 +451,16 @@ Para comparar com o build antigo:
 ```bash
 make OPT_LEVEL=-O2 LTO= bench
 ```
+
+---
+
+## 7. Licença
+
+A NG é distribuída sob a **Licença MIT**. O texto completo está em
+[`LICENSE`](LICENSE).
+
+Em resumo: você pode usar, copiar, modificar, publicar, distribuir e vender o
+software, desde que mantenha o aviso de copyright e a permissão. O software é
+fornecido **“como está”**, sem garantias. O crédito é do criador do projeto:
+
+**Miguel Antonio Olicruvinel (Migu3873378373737)** — Grupo Kaliax.
