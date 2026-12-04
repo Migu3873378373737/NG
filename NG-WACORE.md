@@ -33,6 +33,30 @@ API:
 - `Wacore.Enviar(chat, texto)`, `Wacore.EnviarBotoes(chat, texto, [{id,titulo},...])`
 - `Wacore.Fechar()`
 
+### Botões (`Wacore.EnviarBotoes`)
+
+`@wacore` **não remove** o envio de botões; `Wacore.EnviarBotoes` continua
+registrado. No máximo **3** botões; cada botão é uma tabela com `id` e
+`titulo` (`texto` também é aceito). Como NG não tem literais de objeto, monte
+a lista com `@json`:
+
+```ng
+Importar @wacore
+Importar @json
+
+Botoes = JSON.Parse("[{\"id\":\"sim\",\"titulo\":\"Sim\"},{\"id\":\"nao\",\"titulo\":\"Nao\"}]")
+Wacore.EnviarBotoes("123@s.whatsapp.net", "Escolha:", Botoes)
+```
+
+O `@wacore` emite `interactiveMessage` + `nativeFlowMessage` com
+`quick_reply` (`buttonParamsJson = {display_text, id}`), no mesmo formato das
+bibliotecas que renderizam botões em contas comuns.
+
+**Se você quer remover os botões / usar só texto**, não chame
+`Wacore.EnviarBotoes`; use `Wacore.Enviar(chat, texto)`. **Respostas a
+botões** são recebidas em `Wacore.Mensagens()` com `botao_id`
+(`buttonsResponseMessage`/`templateButtonReplyMessage`).
+
 Credenciais em `<dir>/creds.json` + `<dir>/signal.bin`. **Não recomendamos
 deletar a sessão para resolver 405.**
 
