@@ -122,10 +122,7 @@ static NGAstNode* parse_primary_base(NGParser* p) {
 
     if (match(p, NG_TOK_STRING)) {
         NGAstNode* node = ng_ast_new(NG_AST_EXPR_LITERAL, line, col);
-        NGValue value = ng_val_null();
-        value.type = NG_VAL_STRING;
-        value.as.string = take_token_text(p);
-        node->as.literal_expr.value = value;
+        node->as.literal_expr.value = ng_val_string_take(take_token_text(p));
         return node;
     }
 

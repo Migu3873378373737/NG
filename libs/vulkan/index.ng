@@ -1,0 +1,100 @@
+# Biblioteca Padrao: vulkan
+# ----------------------------------------------------------------------------
+# Suporte a Vulkan para o NG-Graphics (Nexus Core) — motor 2D + 3D.
+#
+# O nucleo grafico da NG ja e 2D+3D por software (CPU). Esta biblioteca padrao
+# RESERVA o backend "vulkan" e expoe a API 3D sob o nome Vulkan.*
+#
+# Um modulo nativo / biblioteca padrao nativa (C) pode registrar um backend
+# Vulkan acelerado em C:
+#
+#     #include "ng_nexus.h"
+#     static NGNexusBackend meu_vulkan = {
+#         .nome = "vulkan", .disponivel = ..., .abrir = ...,
+#         .fechar = ..., .presentar = ..., .pump = ..., .titulo = ...
+#     };
+#     ng_nexus_backend_registrar(&meu_vulkan);   /* ver include/ng_nexus.h */
+#
+# Enquanto nenhum backend "vulkan" nativo estiver registrado, Inicializar()
+# cai (com honestidade) para o renderizador CPU/terminal do Nexus Core — a
+# geometria 3D e a API continuam iguais. Ver NG-GRAPHICS.md secao 3D/Vulkan.
+# ----------------------------------------------------------------------------
+Importar @graphics
+
+Vulkan = []
+
+# Ha um backend "vulkan" registrado neste processo?
+Função Vulkan_Disponivel() [
+    Y = Graphics.BackendDisponivel("vulkan")
+]
+
+# Inicializa janela + modo 3D usando backend Vulkan; cai para CPU se ausente.
+# Devolve verdadeiro se o backend Vulkan acelerado foi usado.
+Função Vulkan_Inicializar(l, a, titulo) [
+    Y = false
+    Se Graphics.BackendDisponivel("vulkan") [
+        Graphics.UsarBackend("vulkan")
+        Graphics.Configurar(l, a, titulo, "cpu")
+        Se Graphics.Abrir() [
+            Graphics.Modo3D(true)
+            Y = true
+        ]
+    ]
+    Se Y == false [
+        # sem backend Vulkan registrado: CPU (renderizador por software)
+        Graphics.UsarBackend("")
+        Graphics.Configurar(l, a, titulo, "cpu")
+        Graphics.Abrir()
+        Graphics.Modo3D(true)
+        Y = false
+    ]
+]
+
+# Camera 3D: posicao (px,py,pz), alvo (ax,ay,az), cima = +y.
+Função Vulkan_Camera(px, py, pz, ax, ay, az) [
+    Y = Graphics.Camera3D(px, py, pz, ax, ay, az, 0.0, 1.0, 0.0)
+]
+
+# Projecao perspectiva.
+Função Vulkan_Projecao(fov, aspecto, perto, longe) [
+    Y = Graphics.Projecao3D(fov, aspecto, perto, longe)
+]
+
+# Iluminacao direcional + ambiente.
+Função Vulkan_Luz(dx, dy, dz) [ Y = Graphics.Luz3D(dx, dy, dz, "branco") ]
+Função Vulkan_Ambiente(cor) [ Y = Graphics.Ambiente3D(cor) ]
+
+# Limpa cor + profundidade.
+Função Vulkan_Limpar(cor) [ Y = Graphics.Limpar3D(cor) ]
+
+# Malhas.
+Função Vulkan_Cubo(tamanho, cor) [ Y = Graphics.MalhaCubo(tamanho, cor) ]
+Função Vulkan_Esfera(raio, fatias, pilhas, cor) [ Y = Graphics.MalhaEsfera(raio, fatias, pilhas, cor) ]
+Função Vulkan_Cilindro(raio, altura, fatias, cor) [ Y = Graphics.MalhaCilindro(raio, altura, fatias, cor) ]
+Função Vulkan_Plano(largura, profundidade, cor) [ Y = Graphics.MalhaPlano(largura, profundidade, cor) ]
+Função Vulkan_Engrenagem(ri, re, largura, dentes, prof, cor) [ Y = Graphics.MalhaEngrenagem(ri, re, largura, dentes, prof, cor) ]
+
+# Desenha malha com posicao + rotacao graus + escala uniforme.
+Função Vulkan_Desenhar(malha, x, y, z, rx, ry, rz, escala) [
+    Y = Graphics.Desenhar3D(malha, x, y, z, rx, ry, rz, escala)
+]
+
+# Apresenta o quadro.
+Função Vulkan_Atualizar() [ Y = Graphics.Atualizar() ]
+Função Vulkan_Fechar() [ Y = Graphics.Fechar() ]
+
+Vulkan.Disponivel = Vulkan_Disponivel
+Vulkan.Inicializar = Vulkan_Inicializar
+Vulkan.Camera = Vulkan_Camera
+Vulkan.Projecao = Vulkan_Projecao
+Vulkan.Luz = Vulkan_Luz
+Vulkan.Ambiente = Vulkan_Ambiente
+Vulkan.Limpar = Vulkan_Limpar
+Vulkan.Cubo = Vulkan_Cubo
+Vulkan.Esfera = Vulkan_Esfera
+Vulkan.Cilindro = Vulkan_Cilindro
+Vulkan.Plano = Vulkan_Plano
+Vulkan.Engrenagem = Vulkan_Engrenagem
+Vulkan.Desenhar = Vulkan_Desenhar
+Vulkan.Atualizar = Vulkan_Atualizar
+Vulkan.Fechar = Vulkan_Fechar

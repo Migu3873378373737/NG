@@ -1,0 +1,28 @@
+# NG-Graphics — Exemplo Basico
+# Motor grafico nativo (Nexus Core) integrado a @graphics via NG.
+#
+# Execucao headless (CI/testes):
+#   NG_NEXUS_BACKEND=null NG_NEXUS_MAX_QUADROS=5 bash -c './ng executar exemplos/graficos_basico.ng'
+#
+# Execucao com janela (runtime com X11/Win32):
+#   ./ng executar exemplos/graficos_basico.ng
+
+Importar @graphics
+
+Graphics.Configurar(640, 480, "NG Game", "auto")
+Graphics.Abrir()
+
+Enquanto Graphics.Aberto() [
+    Graphics.Limpar("preto")
+
+    # Desenha o estado do jogo neste frame
+    Graphics.Retangulo(320, 240, 40, 40, "azul")
+    Graphics.Circulo(320, 240, 40, "branco", false)
+    Graphics.Linha(0, 0, 639, 479, "cinza")
+    Graphics.Triangulo(100, 380, 200, 380, 150, 320, "verde")
+    Graphics.Texto(300, 220, "OLAVO", "amarelo", 2)
+
+    Graphics.Atualizar()
+]
+
+Graphics.Fechar()

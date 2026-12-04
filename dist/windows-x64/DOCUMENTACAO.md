@@ -4,7 +4,7 @@
 > interpretador nativo escrito em **C puro (padrão ISO C11)**, AST modular e CLI
 > próprio.
 
-**Versão atual do engine:** `NG Language Engine v0.3.0-alpha (C11 Native Runtime)`
+**Versão atual do engine:** `NG Language Engine v4.0 (C11 Native Runtime)`
 
 ---
 
@@ -639,7 +639,7 @@ Sugestão:
 ## 12. REPL interativo
 
 ```text
-NG v0.3.0-alpha
+NG v4.0
 REPL interativo. Digite 'sair' ou Ctrl+D para encerrar.
 > Nome = "Miguel"
 > Funcao Saudacao(N) [
@@ -804,5 +804,5 @@ Print Serializado
 
 ---
 
-*Docs atualizadas para o engine **NG v0.3.0-alpha** — fonte: `src/`, `include/`,
+*Docs atualizadas para o engine **NG v4.0** — fonte: `src/`, `include/`,
 `testes/`, `Makefile` do repositório.*

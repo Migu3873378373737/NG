@@ -47,6 +47,52 @@ struct NGValue {
 void ng_table_retain(struct NGTable* table);
 void ng_table_release(struct NGTable* table);
 
+/* --- Strings com contagem de referencias ---------------------------------
+ * NGValue.as.string continua sendo um `char*` normal (aponta para os dados),
+ * mas a alocacao carrega um header imediatamente antes com o refcount.
+ * Assim copiar um valor string (ng_val_clone) e O(1) em vez de strdup, e o
+ * buffer so e liberado quando a ultima referencia some. Isso elimina milhoes
+ * de malloc/free nos loops que leem strings de listas/tabelas. */
+typedef struct NGStrHeader {
+    size_t refcount;
+} NGStrHeader;
+
+static inline char* ng_str_dup(const char* s) {
+    if (!s) s = "";
+    size_t n = strlen(s) + 1;
+    NGStrHeader* h = (NGStrHeader*)malloc(sizeof(NGStrHeader) + n);
+    if (!h) return NULL;
+    h->refcount = 1;
+    char* d = (char*)(h + 1);
+    memcpy(d, s, n);
+    return d;
+}
+
+/* Assume a propriedade de um buffer alocado por malloc (mesmo contrato do
+ * antigo ng_val_string_take), mas converte para o formato com header. */
+static inline char* ng_str_take(char* s) {
+    if (!s) return ng_str_dup("");
+    size_t n = strlen(s) + 1;
+    NGStrHeader* h = (NGStrHeader*)malloc(sizeof(NGStrHeader) + n);
+    if (!h) { free(s); return NULL; }
+    h->refcount = 1;
+    char* d = (char*)(h + 1);
+    memcpy(d, s, n);
+    free(s);
+    return d;
+}
+
+static inline char* ng_str_retain(char* s) {
+    if (s) ((NGStrHeader*)s - 1)->refcount++;
+    return s;
+}
+
+static inline void ng_str_release(char* s) {
+    if (!s) return;
+    NGStrHeader* h = (NGStrHeader*)s - 1;
+    if (h->refcount > 0 && --h->refcount == 0) free(h);
+}
+
 static inline NGValue ng_val_null(void) {
     NGValue v;
     v.type = NG_VAL_NULL;
@@ -70,14 +116,14 @@ static inline NGValue ng_val_number(double n) {
 static inline NGValue ng_val_string(const char* s) {
     NGValue v;
     v.type = NG_VAL_STRING;
-    v.as.string = s ? strdup(s) : strdup("");
+    v.as.string = ng_str_dup(s);
     return v;
 }
 
 static inline NGValue ng_val_string_take(char* s) {
     NGValue v;
     v.type = NG_VAL_STRING;
-    v.as.string = s ? s : strdup("");
+    v.as.string = ng_str_take(s);
     return v;
 }
 
@@ -100,7 +146,7 @@ static inline NGValue ng_val_clone(const NGValue* val) {
     if (!val) return ng_val_null();
     NGValue copy = *val;
     if (val->type == NG_VAL_STRING && val->as.string) {
-        copy.as.string = strdup(val->as.string);
+        copy.as.string = ng_str_retain(val->as.string);
     } else if (val->type == NG_VAL_TABLE && val->as.table) {
         ng_table_retain(val->as.table);
     } else if (val->type == NG_VAL_FUNCTION) {
@@ -125,7 +171,7 @@ static inline NGValue ng_val_clone(const NGValue* val) {
 static inline void ng_val_free(NGValue* val) {
     if (!val) return;
     if (val->type == NG_VAL_STRING && val->as.string) {
-        free(val->as.string);
+        ng_str_release(val->as.string);
         val->as.string = NULL;
     } else if (val->type == NG_VAL_TABLE) {
         if (val->as.table) {

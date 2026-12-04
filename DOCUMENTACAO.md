@@ -4,7 +4,7 @@
 > interpretador nativo escrito em **C puro (padrão ISO C11)**, AST modular e CLI
 > próprio.
 
-**Versão atual do engine:** `NG Language Engine v0.3.0-alpha (C11 Native Runtime)`
+**Versão atual do engine:** `NG Language Engine v4.0 (C11 Native Runtime)`
 
 ---
 
@@ -32,6 +32,8 @@
 15. [Desempenho e otimizações](#15-desempenho-e-otimizações)
 16. [Exemplos completos](#16-exemplos-completos)
 17. [Perguntas frequentes](#17-perguntas-frequentes)
+18. [NG-Graphics (Nexus Core) — motor gráfico](#18-ng-graphics-nexus-core--motor-gráfico)
+19. [O que mudou na versão 4.0](#19-o-que-mudou-na-versão-40)
 
 ---
 
@@ -114,8 +116,10 @@ cp bin/ng "$PREFIX/tmp/ng" && chmod +x "$PREFIX/tmp/ng"
 "$PREFIX/tmp/ng" executar testes/01_ola_mundo.ng
 ```
 
-No Termux o **JIT** é desativado por padrão (`NG_JIT_DISABLE=1`) para evitar
-kill do processo por `mmap RWX`; para habilitar manualmente: `NG_JIT_DISABLE=0 ng programa.ng`.
+O **JIT** fica desativado por padrão em todas as plataformas (evita kill do
+processo por `mmap RWX` em Android/Termux). Para habilitar manualmente:
+`NG_JIT_FORCE=1 ng programa.ng`. O bytecode, por outro lado, é o caminho padrão;
+use `NG_USE_BYTECODE=0` para forçar a AST.
 
 ### 2.4 Docker
 
@@ -209,18 +213,29 @@ make bench                        # benchmark longo (2M iteracoes)
 
 ## 4. CLI do binário `ng`
 
+Ordem de resolução dos argumentos: **comandos/flags → arquivos NG → REPL**.
+
 ```bash
 ng                     # sem argumentos -> REPL interativo
 ng versao             # versao do runtime
 ng ajuda              # ajuda
+
+# Execução de arquivos: nenhuma palavra-chave é obrigatória
+ng arquivo.ng          # executa direto (atalho de 'ng executar arquivo.ng')
+ng arquivo             # procura 'arquivo.ng' e executa
+ng exe arquivo.ng      # execução explícita (alias de 'executar')
+ng executar arquivo.ng # forma canônica
+ng executar arquivo.ng --subinterpreter   # flags preservadas
+ng executar arquivo.ng --backend=lua      # ou NG_BACKEND=lua
+
 ng verificar arquivo.ng   # valida sintaxe sem executar
 ng compilar arquivo.ng    # valida + prepara cache N3
-ng executar arquivo.ng   # executa (alias: ng arquivo.ng)
 ng limpar-cache
 ng dynamicv status
 ng dynamicv cache
 ng dynamicv limpar
 ng dynamicv diagnostico
+ng i <pacote|URL> [-g]                 # alias de 'independencia install'
 ng independencia install <pacote|URL> [-g]
 ng independencia desinstalar <pacote|URL>
 ng independencia list
@@ -228,11 +243,22 @@ ng des i <pacote>      # alias
 ng des des <pacote>    # alias
 ```
 
+Regras de precedência (todas testadas em `testes/test_cli.sh`):
+
+1. **Comandos e flags** vencem: `ng versao` mostra a versão mesmo que exista um
+   `versao.ng` no diretório; `ng --xyz` reporta "flag desconhecida".
+2. **Arquivos NG**: `ng prog.ng` executa o arquivo (erro NG-002 se não existir);
+   `ng proga` tenta `proga.ng` e, se não houver, informa comando desconhecido.
+   Diretórios não são tratados como programas.
+3. **REPL** só no chamado sem argumentos (`ng`).
+
 Exemplos:
 
 ```bash
+ng testes/01_ola_mundo.ng
+ng testes/01_ola_mundo
+ng exe testes/01_ola_mundo.ng
 ng executar testes/01_ola_mundo.ng
-ng executar testes/25_sqlite_basico.ng
 ng verificar testes/02_variaveis.ng
 ng dynamicv status
 ```
@@ -274,10 +300,16 @@ Para cada instrução (statement) ou expressão do arquivo:
    - se **MISS**: Core 1 (worker com **Lua embutido**) gera **IR** e aplica
      otimizações semânticas/algebraicas, com **fallback seguro** para o Core 0;
    - se **HIT**: carrega AST compilada do cache.
-5. **FASE EXECUÇÃO** — `ng_interp_run`:
-   - tenta o **JIT nativo** (`ng_jit_run_program`) — no Android/Termux fica
-     desligado por padrão (`NG_JIT_DISABLE=1`);
-   - **fallback** direto para o executor interpretado em C11
+5. **FASE EXECUÇÃO** — `ng_interp_run_jit`:
+   - tenta o **JIT nativo** (`ng_jit_run_program`) somente se habilitado
+     (desligado por padrão; `NG_JIT_FORCE=1` liga);
+   - **VM de bytecode** (padrão): a AST é compilada uma única vez para um chunk
+     linear de instruções e executada pela VM stack-based, com inline cache de
+     variáveis (`src/ng_bytecode.c`);
+   - se a AST contiver algo fora do subconjunto do bytecode, a compilação
+     retorna `NULL` e o runtime usa a AST silenciosamente (`NG_DIAG=1` mostra o
+     aviso);
+   - **fallback final** para o executor interpretado em C11
      (`execute_statement` / `eval_expression`).
 6. **Execução da instrução** — a AST é percorrida:
    - `Print`: avalia a expressão e imprime (via `ng_val_print`, com **Print
@@ -617,6 +649,7 @@ Print Dobro.valor
 | `NG-401`–`NG-405` | Erros SQLite (conexão, query, parâmetro, vazio, módulo) |
 | `NG-406` | Erro JSON |
 | `NG-407` | Diagnóstico |
+| `NG-601` | Erro NG-Graphics (Nexus Core) |
 
 Formato padrão:
 
@@ -639,7 +672,7 @@ Sugestão:
 ## 12. REPL interativo
 
 ```text
-NG v0.3.0-alpha
+NG v4.0
 REPL interativo. Digite 'sair' ou Ctrl+D para encerrar.
 > Nome = "Miguel"
 > Funcao Saudacao(N) [
@@ -689,17 +722,35 @@ ng dynamicv diagnostico
 
 - `ng executar arquivo.ng --subinterpreter` / `--no-subinterpreter` (padrão).
 
+### 13.4 Bytecode e JIT — padrões da versão 4.0
+
+| Recurso | Padrão | Como alternar |
+|---|---|---|
+| VM de bytecode | **ligada** | `NG_USE_BYTECODE=0` força a AST |
+| JIT nativo | **desligado** | `NG_JIT_FORCE=1` liga; `NG_JIT_DEBUG=1` mostra status |
+| Aviso de fallback da AST | desligado | `NG_DIAG=1` |
+
+- Subconjunto do bytecode: `Print`, `Y`, atribuição, `Se/Senao`, `Enquanto`,
+  variáveis, literais, aritmética (`+ - * / %`) e comparações
+  (`== != < <= > >=`), além de concatenação de strings.
+- Fora do subconjunto (funções, `Loop`, `Importar`, arrays, índices, tabelas,
+  `G`): **fallback silencioso** para a AST — nada quebra.
+- Teste de equivalência: `bash testes/test_bytecode.sh ng` (compara AST ×
+  bytecode e confirma que a VM executou de verdade).
+
 ---
 
 ## 14. Testes
 
 ```bash
-make test            # bateria principal
-make test-all        # suíte completa
+make test            # bateria principal (+ atalhos da CLI)
+make test-all        # suíte completa (inclui a CLI)
 make test-loop       # testes de Loop/listas
 make test-sqlite     # testes de SQLite
 make test-json       # testes de JSON
 make test-print      # testes de Print/Info/Diag
+make test-cli        # testes da CLI (aliases, atalhos, prioridade, REPL)
+make test-graphics   # testes do motor grafico (@graphics / Nexus Core)
 make bench           # benchmark (2M iterações)
 ```
 
@@ -712,11 +763,23 @@ Scripts auxiliares em `testes/*.sh`.
 Build otimizado: `-Os -flto`, seções separadas, `--gc-sections`, strip,
 remoção de tabelas unwind.
 
+Otimizações de runtime acumuladas até a 4.0:
+
+- **Strings com refcount** no cabeçalho (menos cópias e liberações);
+- **inline cache de variáveis** no interpretador de AST e na VM de bytecode
+  (hash pré-calculado + epoch de escopo);
+- **literais numéricos** convertidos direto do source (`strtod`), sem alocação;
+- **tokens** transferidos para a AST sem `strdup` e liberados após o parse.
+
 ```text
 Tamanho do executável: 194.288 B -> 132.808 B  (-31,6%)
-Benchmark 3 execuções (2M iterações): 2,066 s -> 1,792 s  (~-13%)
+Benchmark (2M iterações): AST ~5,35 s -> ~3,05–3,10 s
 RSS reportado: ~5.000 KiB -> ~4.780 KiB
 ```
+
+Os números variam com carga/thermal do dispositivo. O benchmark completo usa
+`Importar @time`, que está fora do subconjunto do bytecode; nesse caso o
+runtime cai na AST otimizada, como esperado.
 
 ---
 
@@ -795,14 +858,102 @@ Print Serializado
 ## 17. Perguntas frequentes
 
 - **Como executar sem compilar?** Use o REPL: `ng` (sem argumentos).
+- **Como executar um arquivo?** `ng arquivo.ng`, `ng arquivo` ou `ng exe arquivo.ng`.
 - **Como verificar um programa?** `ng verificar arquivo.ng`.
 - **Onde fica o cache?** Diretório N3 (ver `ng dynamicv cache`).
 - **Erro de bloco não fechado?** Use `]` ou `fim`.
 - **Variável não definida?** Atribua antes de usar (`Nome = "x"`).
-- **Como instalar dependência?** `ng independencia install nome -g`.
+- **Como instalar dependência?** `ng i nome -g` (alias de `ng independencia install nome -g`).
 - **Como mudar backend?** `ng executar arquivo.ng --backend=lua` ou `NG_BACKEND=lua`.
+- **Como usar o motor gráfico?** `Importar @graphics` + `Graphics.Configurar/Abrir/…`;
+  ver `NG-GRAPHICS.md` e `make test-graphics`.
 
 ---
 
-*Docs atualizadas para o engine **NG v0.3.0-alpha** — fonte: `src/`, `include/`,
+## 18. NG-Graphics (Nexus Core) — motor gráfico
+
+O subsistema de processamento gráfico da NG (**Nexus Core**), via **Via 3** do
+Dynamic V, é exposto ao programador pelo módulo nativo `Graphics` (`Importar @graphics`).
+
+- Implementação: `src/nexus/*.c`, `src/ng_graphics_module.c`, `include/ng_nexus.h`.
+- API completa, arquitetura, builds, dependências, testes e limitações:
+  **[NG-GRAPHICS.md](NG-GRAPHICS.md)**.
+
+---
+
+## 19. O que mudou na versão 4.0
+
+A versão 4.0 consolida o trabalho recente do projeto. Esta seção serve como
+changelog público resumido.
+
+### 19.1 Execução
+
+- **Bytecode é o caminho padrão.** A AST é compilada uma vez para um chunk
+  linear (`ng_compile_ast_to_bytecode`) e executada pela VM
+  (`ng_bytecode_run`), com pilha de valores, pool de constantes e inline cache
+  de variáveis. O interpretador de AST permanece como fallback seguro e pode
+  ser forçado com `NG_USE_BYTECODE=0`.
+- **JIT desligado por padrão.** O JIT nativo continua disponível, mas não é
+  ativado automaticamente (`NG_JIT_FORCE=1` liga; `NG_JIT_DEBUG=1` mostra o
+  status).
+- **Nada foi removido.** O caminho antigo (AST) e o JIT continuam no código.
+
+### 19.2 Desempenho
+
+- Strings passaram a usar **refcount no cabeçalho**.
+- Interpretador de AST e VM ganharam **inline cache de variáveis** com hash
+  pré-calculado e epoch de escopo.
+- Benchmark completo: de ~5,35 s para ~3,05–3,10 s neste ambiente.
+
+### 19.3 Motor gráfico Nexus Core
+
+<p align="center">
+  <img src="docs/assets/nexus-core.png" alt="Nexus Core — By grupo kaliax" width="240">
+</p>
+
+A marca oficial do motor (`202490_edit.jpg`, convertida para
+`docs/assets/nexus-core.png` porque o engine lê PNG e não JPEG) pode ser
+carregada como textura:
+
+```ng
+Importar @graphics
+
+Graphics.Configurar(640, 640, "Nexus Core", "auto")
+Graphics.Abrir()
+
+Logo = Graphics.TexturaCarregar("docs/assets/nexus-core.png")
+Print Graphics.TexturaDimensoes(Logo)
+
+Graphics.Limpar("preto")
+Graphics.Desenhar(Logo, 55, 43)
+Graphics.Atualizar()
+Graphics.SalvarFrame("nexus-frame.png")
+Graphics.Fechar()
+```
+
+Entregas da versão 4.0 no motor:
+
+- **75 funções nativas** `Graphics.*` para janela, frame, primitivas, cores,
+  texto, texturas, imagens, eventos, FPS/tempo, câmera, viewport e 3D.
+- **Imagens**: leitura PPM/BMP/TGA/PNG; escrita PPM/BMP/TGA/PNG (writer PNG
+  próprio, sem libpng obrigatória).
+- **3D por software**: z-buffer, câmera look-at, projeção perspectiva/ortográfica,
+  luz Lambert, culling e malhas (cubo, esfera, cilindro, plano, engrenagem).
+- **GPU opcional** OpenGL ES 2.0 via EGL offscreen + fallback CPU.
+- **Backends** `null`, `x11`, `win32` e `terminal`.
+- **Erro oficial** `NG-601` (`NG_ERR_GRAFICOS`).
+
+O funcionamento passo a passo do motor está em
+**[NG-GRAPHICS.md](NG-GRAPHICS.md)**, incluindo o ciclo completo de um frame.
+
+### 19.4 Versão e documentação
+
+- Versão unificada em **4.0** no CLI, REPL, `@info`, headers (`NG_VERSION`,
+  `NG_REPL_VERSION`, `NG_NEXUS_VERSAO`) e nesta documentação.
+- Nova documentação dedicada: **NG-GRAPHICS.md**.
+- Novo teste de equivalência AST × bytecode: **`testes/test_bytecode.sh`**.
+
+---
+
+*Docs atualizadas para o engine **NG v4.0** — fonte: `src/`, `include/`,
 `testes/`, `Makefile` do repositório.*

@@ -570,6 +570,7 @@ static bool dep_install_from_source(const char* src, const char* scope, Dependen
 static void dep_print_usage(void) {
     printf("Independência — gerenciador de dependências da NG\n");
     printf("Uso:\n");
+    printf("  ng i <pacote|URL> [-g]\n");
     printf("  ng independência install <pacote|URL> [-g]\n");
     printf("  ng des i <pacote|URL> [-g]\n");
     printf("  ng independência desinstalar <pacote|URL>\n");

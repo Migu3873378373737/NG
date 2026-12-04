@@ -10,6 +10,7 @@
 #include "ng_ws.h"
 #include "ng_zap.h"
 #include "ng_wacore.h"
+#include "ng_graphics.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -82,4 +83,5 @@ void ng_native_modules_init(void) {
     ng_ws_module_register();
     ng_zap_module_register();
     ng_wacore_module_register();
+    ng_graphics_module_register();
 }

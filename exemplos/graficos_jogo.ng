@@ -1,0 +1,49 @@
+# NG-Graphics — Exemplo Jogo (loop com entrada)
+# Demonstra: loop de frames, input de teclado, camera 2d, viewport e FPS.
+#
+# Execucao headless (CI/testes):
+#   NG_NEXUS_BACKEND=null NG_NEXUS_MAX_QUADROS=30 bash -c './ng executar exemplos/graficos_jogo.ng'
+
+Importar @graphics
+
+Graphics.Configurar(320, 240, "Nexus Runner", "auto")
+Graphics.Abrir()
+
+PosX = 100
+PosY = 100
+Contador = 0
+
+Enquanto Graphics.Aberto() [
+    Graphics.Limpar("preto")
+
+    # Controle com WASD via teclado
+    Se Graphics.TeclaPressionada("esq") [
+        PosX = PosX - 5
+    ]
+    Se Graphics.TeclaPressionada("direita") [
+        PosX = PosX + 5
+    ]
+    Se Graphics.TeclaPressionada("cima") [
+        PosY = PosY - 5
+    ]
+    Se Graphics.TeclaPressionada("baixo") [
+        PosY = PosY + 5
+    ]
+    Se Graphics.TeclaPressionada("espaco") [
+        Print "Pulou!"
+    ]
+
+    Graphics.Camera(PosX - 160, PosY - 120, 2.0)
+    Graphics.Retangulo(0, 0, 32, 24, "azul")
+    Graphics.Atualizar()
+    Contador = Contador + 1
+
+    # Limite de FPS opcional
+    Graphics.LimitarFPS(30)
+]
+
+Print "Frames:"
+Print Graphics.Quadro()
+Print "FPS medio:"
+Print Graphics.FPS()
+Print Graphics.Fechar()

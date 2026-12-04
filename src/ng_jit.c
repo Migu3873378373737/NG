@@ -531,6 +531,31 @@ static bool emit_func(NGJitCompiler* c, const NGAstNode* st, NGJitBuf* out, NGJi
 
 typedef void (*NGJitMainFn)(NGJitFrame*);
 
+/* Ambientes restritos (Android/proot/Termux) onde execmem/W^X podem ser
+ * bloqueados ou o JIT pode derrubar o processo. Usado para recuo seguro. */
+static bool ng_jit_env_flag(const char* name) {
+    const char* e = getenv(name);
+    return e && (strcmp(e, "1") == 0 || strcmp(e, "true") == 0);
+}
+
+static bool ng_jit_restricted_env(void) {
+#ifdef __ANDROID__
+    /* Android pode bloquear execmem; recuo seguro por padrao. */
+    return true;
+#else
+    const char* prefix = getenv("PREFIX");
+    if (prefix && strstr(prefix, "com.termux")) return true;
+    if (getenv("TERMUX_VERSION") || getenv("TERMUX_APP_PID")) return true;
+    /* proot */
+    if (getenv("PROOT_TMP_DIR") || getenv("PROOT_LOADER") ||
+        getenv("PROOT_NO_SECCOMP") || getenv("PROOT_ROOTFS") ||
+        getenv("PROOT_ROOT") || getenv("PROOT_TMPDIR")) return true;
+    const char* ld = getenv("LD_PRELOAD");
+    if (ld && (strstr(ld, "proot") || strstr(ld, "termux"))) return true;
+    return false;
+#endif
+}
+
 bool ng_jit_run_program(const NGAstNode* program, NGInterpreter* interp) {
     (void)interp;
     static int disabled = -1;
@@ -539,6 +564,16 @@ bool ng_jit_run_program(const NGAstNode* program, NGInterpreter* interp) {
         disabled = (e && (strcmp(e, "1") == 0 || strcmp(e, "true") == 0)) ? 1 : 0;
     }
     if (disabled || !can_compile_program(program)) return false;
+
+    /* Bypass seguro: NG_JIT_BYPASS=1 forca recuo; em Android/proot/Termux
+     * recua por padrao para o interpretador, a menos que NG_JIT_FORCE=1. */
+    if (ng_jit_env_flag("NG_JIT_BYPASS") ||
+        (ng_jit_restricted_env() && !ng_jit_env_flag("NG_JIT_FORCE"))) {
+        if (getenv("NG_JIT_DEBUG")) {
+            fprintf(stderr, "[JIT] safe bypass: recuando para interpretador C\n");
+        }
+        return false;
+    }
 
     /* Probe: verifica se o ambiente suporta mmap RWX.
      * Isso nao desativa o JIT; apenas detecta capacidade para o fallback. */

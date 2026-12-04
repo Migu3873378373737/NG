@@ -1,0 +1,181 @@
+# NG-Graphics — JOGO DA COBRINHA (estilo Nokia)
+#
+# Motor grafico NG (Nexus Core), 2D no framebuffer, com ACELERACAO DA GPU.
+# A logica da cobra em NG puro; renderizador pedido = "gpu" (OpenGL ES via EGL
+# em runtime; fallback honesto para CPU se a GPU nao estiver disponivel).
+#
+# Controles:
+#   Setas / WASD    mover
+#   Q / ESC         sair (ou feche a janela)
+#
+# Execucao (janela, ex.: X11/Win32; terminal com NG_NEXUS_BACKEND=terminal):
+#   ./ng executar exemplos/jogo_cobrinha.ng
+#   NG_NEXUS_BACKEND=terminal ./ng executar exemplos/jogo_cobrinha.ng
+#   bash ng.sh executar exemplos/jogo_cobrinha.ng
+#
+# GPU: Graphics.Configurar(..., "gpu"); veja Graphics.Renderizador() ("gpu"/"cpu")
+#      e Graphics.GPU() (renderer OpenGL ES).
+# Teste headless (CI, sem teclado):
+#   NG_NEXUS_BACKEND=null NG_NEXUS_MAX_QUADROS=20 ./ng executar exemplos/jogo_cobrinha.ng
+
+Importar @graphics
+Importar @json
+
+# ---------------- configuracao ----------------
+GradeL = 16                 # celulas horizontais
+GradeA = 16                 # celulas verticais
+Celula = 24                 # pixels por celula
+Largura = GradeL * Celula
+Altura  = GradeA * Celula
+Passo   = 8                 # frames por passo da cobra (velocidade)
+
+# backend de saida opcional por env NG_NEXUS_BACKEND; aqui nao forcamos.
+# Aceleracao da GPU:
+Graphics.Configurar(Largura, Altura, "Cobrinha NG", "gpu")
+Graphics.Abrir()
+
+Print "Renderizador:"
+Print Graphics.Renderizador()        # "gpu" se OpenGL ES disponivel, senao "cpu"
+Print Graphics.GPU()                 # info do dispositivo GPU ("" se CPU)
+
+# ---------------- estado ----------------
+# Corpo como JSON; lista ordenada CAUDA -> CABECA. ex.: [[x,y],[x,y],...]
+Corpo = "[[3,8],[4,8],[5,8]]"
+CabecaX = 5
+CabecaY = 8
+DirX = 1                    # direcao atual
+DirY = 0
+PendX = 1                   # proxima direcao (input)
+PendY = 0
+Vivo = true
+Pontos = 0
+Seed = 12345
+MacaX = 10
+MacaY = 8
+
+# ---------------- funcoes auxiliares ----------------
+
+# true se a celula (nx,ny) esta ocupada pelo corpo
+Função Ocupado(Corpo, nx, ny) [
+    Y = false
+    Loop seg in JSON.Parse(Corpo) [
+        Se seg[0] == nx [
+            Se seg[1] == ny [
+                Y = true
+            ]
+        ]
+    ]
+]
+
+# avanca um passo: prepende nova cabeca; remove cauda se nao comer
+Função Mover(Corpo, nx, ny, Comer) [
+    Lista = JSON.Parse(Corpo)
+    N = JSON.Tamanho(Lista)
+    Ini = 0
+    Se Comer == false [ Ini = 1 ]
+    Primeiro = true
+    Saida = "["
+    Idx = 0
+    Loop seg in Lista [
+        Se Idx >= Ini [
+            Se Primeiro == false [ Saida = Saida + "," ]
+            Saida = Saida + "[" + JSON.Stringify(seg[0]) + "," + JSON.Stringify(seg[1]) + "]"
+            Primeiro = false
+        ]
+        Idx = Idx + 1
+    ]
+    Se Primeiro == false [ Saida = Saida + "," ]
+    Saida = Saida + "[" + JSON.Stringify(nx) + "," + JSON.Stringify(ny) + "]"
+    Saida = Saida + "]"
+    Y = Saida
+]
+
+# renderiza tabuleiro + maca + cobra + HUD
+Função Desenhar(Corpo, MacaX, MacaY, Pontos, Vivo) [
+    Graphics.Limpar("#101018")
+    Graphics.Retangulo(1, 1, Largura - 2, Altura - 2, "#181824")     # tabuleiro
+    Graphics.Retangulo(MacaX * Celula + 4, MacaY * Celula + 4, Celula - 8, Celula - 8, "#e52521")  # maca
+    Loop seg in JSON.Parse(Corpo) [
+        Graphics.Retangulo(seg[0] * Celula + 2, seg[1] * Celula + 2, Celula - 4, Celula - 4, "#33a02c")
+    ]
+    Graphics.Retangulo(CabecaX * Celula + 2, CabecaY * Celula + 2, Celula - 4, Celula - 4, "#7ad16a")  # cabeca
+    Graphics.Texto(4, 4, "PTS " + JSON.Stringify(Pontos), "amarelo", 1)
+    Se Vivo == false [
+        Graphics.Texto(4, 16, "GAME OVER", "vermelho", 2)
+    ]
+]
+
+# ---------------- laco principal ----------------
+Enquanto Graphics.Aberto() [
+    # --- entrada (teclado; nao inverte direcao) ---
+    Se Graphics.TeclaPressionada("cima") [ Se DirY == 0 [ PendX = 0
+        PendY = -1 ] ]
+    Se Graphics.TeclaPressionada("baixo") [ Se DirY == 0 [ PendX = 0
+        PendY = 1 ] ]
+    Se Graphics.TeclaPressionada("esq") [ Se DirX == 0 [ PendX = -1
+        PendY = 0 ] ]
+    Se Graphics.TeclaPressionada("direita") [ Se DirX == 0 [ PendX = 1
+        PendY = 0 ] ]
+    Se Graphics.TeclaPressionada("w") [ Se DirY == 0 [ PendX = 0
+        PendY = -1 ] ]
+    Se Graphics.TeclaPressionada("s") [ Se DirY == 0 [ PendX = 0
+        PendY = 1 ] ]
+    Se Graphics.TeclaPressionada("a") [ Se DirX == 0 [ PendX = -1
+        PendY = 0 ] ]
+    Se Graphics.TeclaPressionada("d") [ Se DirX == 0 [ PendX = 1
+        PendY = 0 ] ]
+    Se Graphics.TeclaPressionada("q") [ Graphics.FecharJanela() ]
+    Se Graphics.TeclaPressionada("esc") [ Graphics.FecharJanela() ]
+
+    # --- passo da cobra ---
+    Se Vivo [
+        Se Graphics.Quadro() % Passo == 0 [
+            DirX = PendX
+            DirY = PendY
+            NovaX = CabecaX + DirX
+            NovaY = CabecaY + DirY
+
+            # morre na parede
+            Se NovaX < 0 [ Vivo = false ]
+            Se NovaY < 0 [ Vivo = false ]
+            Se NovaX >= GradeL [ Vivo = false ]
+            Se NovaY >= GradeA [ Vivo = false ]
+            # morre na autocolisao
+            Se Ocupado(Corpo, NovaX, NovaY) [ Vivo = false ]
+
+            Se Vivo [
+                # comeu a maca?
+                Comer = false
+                Se NovaX == MacaX [
+                    Se NovaY == MacaY [ Comer = true ]
+                ]
+
+                Corpo = Mover(Corpo, NovaX, NovaY, Comer)
+                CabecaX = NovaX
+                CabecaY = NovaY
+
+                Se Comer [
+                    Pontos = Pontos + 10
+                    # nova maca pseudo-aleatoria (LCG) em celula livre
+                    Livre = false
+                    Enquanto Livre == false [
+                        Seed = (Seed * 1103515245 + 12345) % 2147483648
+                        MacaX = Seed % GradeL
+                        MacaY = Seed % GradeA
+                        Livre = true
+                        Se Ocupado(Corpo, MacaX, MacaY) [ Livre = false ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+    # --- render ---
+    Desenhar(Corpo, MacaX, MacaY, Pontos, Vivo)
+    Graphics.Atualizar()
+    Graphics.LimitarFPS(60)
+]
+
+Graphics.Fechar()
+Print "Pontos finais:"
+Print Pontos

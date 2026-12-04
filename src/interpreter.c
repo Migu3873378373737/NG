@@ -1,5 +1,6 @@
 #include <math.h>
 #include "ng_interpreter.h"
+#include "ng_bytecode.h"
 #include "ng_jit.h"
 #include "ng_error.h"
 #include "ng_lexer.h"
@@ -7,6 +8,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Epoch global. Garante que um interpretador novo (mesmo reutilizando o mesmo
+   endereco de memoria) nunca valide caches de um interpretador anterior. */
+static unsigned long long g_env_epoch_seq = 0;
 
 void ng_interp_init(NGInterpreter* interp, const char* filename, bool is_subinterpreter) {
     interp->globals = ng_env_new(NULL);
@@ -16,9 +21,19 @@ void ng_interp_init(NGInterpreter* interp, const char* filename, bool is_subinte
     interp->is_subinterpreter = is_subinterpreter;
     interp->receiver_table = NULL;
     interp->diag_enabled = getenv("NG_DIAG") != NULL;
+    interp->env_epoch = ++g_env_epoch_seq;
+    /* Bytecode e o padrao agora. Para forcar o interpretador de AST:
+       NG_USE_BYTECODE=0 (ou false). */
+    const char* bc = getenv("NG_USE_BYTECODE");
+    interp->use_bytecode = !(bc && (strcmp(bc, "0") == 0 || strcmp(bc, "false") == 0));
+    interp->bc_chunk = NULL;
 }
 
 void ng_interp_cleanup(NGInterpreter* interp) {
+    if (interp->bc_chunk) {
+        ng_bytecode_chunk_free(interp->bc_chunk);
+        interp->bc_chunk = NULL;
+    }
     if (interp->globals) {
         ng_env_free(interp->globals);
         interp->globals = NULL;
@@ -27,6 +42,23 @@ void ng_interp_cleanup(NGInterpreter* interp) {
 }
 
 static NGValue eval_expression(NGInterpreter* interp, NGAstNode* node);
+
+/* Hash preguicoso: cada no de identificador/atribuicao calcula o hash do nome
+   uma unica vez, em vez de a cada iteracao de loop. */
+static inline unsigned long ng_id_hash(const char* name, unsigned long* hash, unsigned int* ready) {
+    if (!*ready) {
+        *hash = ng_hash_str(name);
+        *ready = 1u;
+    }
+    return *hash;
+}
+
+/* Testa se o inline cache do no ainda e valido para este interpretador. */
+static inline bool ng_cache_hit(const void* entry, const void* cache_interp,
+                                unsigned long long cache_epoch, NGInterpreter* interp) {
+    return entry && cache_interp == (const void*)interp &&
+           cache_epoch == interp->env_epoch;
+}
 
 static bool ng_value_is_array(const NGValue* value) {
     NGValue flag;
@@ -77,6 +109,7 @@ NGValue ng_interp_call_func(NGInterpreter* interp, const NGValue* func, NGValue*
         }
         NGEnv* prev_env = interp->current_env;
         interp->current_env = local_env;
+        interp->env_epoch++; /* escopos mudaram: invalida inline caches */
         NGValue ret = ng_val_null();
         /* Retorno deterministico: uma funcao sem Y definido retorna null,
            em vez de herdar o valor de Y de uma chamada anterior. */
@@ -87,6 +120,7 @@ NGValue ng_interp_call_func(NGInterpreter* interp, const NGValue* func, NGValue*
             ret = ng_val_clone(&interp->reg_y);
         }
         interp->current_env = prev_env;
+        interp->env_epoch++; /* env local liberado: invalida inline caches */
         ng_env_free(local_env);
         return ret;
     }
@@ -124,9 +158,36 @@ static bool execute_statement(NGInterpreter* interp, NGAstNode* node) {
 
         case NG_AST_STMT_ASSIGN: {
             NGValue v = eval_expression(interp, node->as.assign_stmt.value);
+            const char* name = node->as.assign_stmt.name;
+            unsigned long h = ng_id_hash(name, &node->as.assign_stmt.hash,
+                                         &node->as.assign_stmt.hash_ready);
+
+            /* Caminho quente: destino ja resolvido neste mesmo escopo. */
+            if (ng_cache_hit(node->as.assign_stmt.cache_entry,
+                             node->as.assign_stmt.cache_interp,
+                             node->as.assign_stmt.cache_epoch, interp)) {
+                NGEntry* e = (NGEntry*)node->as.assign_stmt.cache_entry;
+                ng_val_free(&e->value);
+                e->value = v;
+                return true;
+            }
+
             /* Atualiza o escopo onde a variavel ja existe (ex.: global dentro
                de uma funcao); caso contrario, cria no escopo atual. */
-            ng_env_assign(interp->current_env, node->as.assign_stmt.name, v);
+            NGEntry* e = ng_env_find_hashed(interp->current_env, name, h);
+            if (e) {
+                ng_val_free(&e->value);
+                e->value = v;
+            } else {
+                bool created = false;
+                NGEntry* ne = NULL;
+                ng_env_set_ex(interp->current_env, name, v, &ne, &created);
+                if (created) interp->env_epoch++;
+                e = ne;
+            }
+            node->as.assign_stmt.cache_entry = e;
+            node->as.assign_stmt.cache_interp = interp;
+            node->as.assign_stmt.cache_epoch = interp->env_epoch;
             return true;
         }
 
@@ -219,7 +280,9 @@ static bool execute_statement(NGInterpreter* interp, NGAstNode* node) {
                 if (!ng_table_get(collection.as.table, index_key, &item)) {
                     item = ng_val_null();
                 }
-                ng_env_set(interp->current_env, var_name, ng_val_clone(&item));
+                bool created = false;
+                ng_env_set_ex(interp->current_env, var_name, ng_val_clone(&item), NULL, &created);
+                if (created) interp->env_epoch++;
 
                 if (!ng_interp_run(interp, node->as.loop_stmt.body)) {
                     if (had_previous) {
@@ -227,6 +290,7 @@ static bool execute_statement(NGInterpreter* interp, NGAstNode* node) {
                         saved_value = ng_val_null();
                     } else {
                         ng_env_unset(interp->current_env, var_name);
+                        interp->env_epoch++;
                     }
                     ng_val_free(&saved_value);
                     ng_val_free(&collection);
@@ -239,6 +303,7 @@ static bool execute_statement(NGInterpreter* interp, NGAstNode* node) {
                 saved_value = ng_val_null(); /* propriedade transferida para o env */
             } else {
                 ng_env_unset(interp->current_env, var_name);
+                interp->env_epoch++;
             }
             ng_val_free(&saved_value);
             ng_val_free(&collection);
@@ -260,11 +325,14 @@ static bool execute_statement(NGInterpreter* interp, NGAstNode* node) {
             }
             f.as.func.body = node->as.func_stmt.body;
             ng_env_set(interp->globals, node->as.func_stmt.name, f);
+            interp->env_epoch++; /* definiu/atualizou funcao: invalida caches */
             return true;
         }
 
         case NG_AST_STMT_IMPORT: {
-            return ng_module_load_into_env(node->as.import_stmt.module_name, interp);
+            bool ok = ng_module_load_into_env(node->as.import_stmt.module_name, interp);
+            interp->env_epoch++; /* importou nomes: invalida caches */
+            return ok;
         }
 
         case NG_AST_PROGRAM: {
@@ -339,12 +407,26 @@ static NGValue eval_expression(NGInterpreter* interp, NGAstNode* node) {
         }
 
         case NG_AST_EXPR_IDENTIFIER: {
-            if (node->as.id_expr.name[0] == 'Y' && node->as.id_expr.name[1] == '\0') {
+            const char* name = node->as.id_expr.name;
+            if (name[0] == 'Y' && name[1] == '\0') {
                 return ng_val_clone(&interp->reg_y);
             }
-            NGValue out;
-            if (ng_env_get(interp->current_env, node->as.id_expr.name, &out)) {
-                return ng_val_clone(&out);
+            unsigned long h = ng_id_hash(name, &node->as.id_expr.hash,
+                                         &node->as.id_expr.hash_ready);
+
+            /* Caminho quente: variavel ja resolvida neste escopo. */
+            if (ng_cache_hit(node->as.id_expr.cache_entry,
+                             node->as.id_expr.cache_interp,
+                             node->as.id_expr.cache_epoch, interp)) {
+                return ng_val_clone(&((NGEntry*)node->as.id_expr.cache_entry)->value);
+            }
+
+            NGEntry* e = ng_env_find_hashed(interp->current_env, name, h);
+            if (e) {
+                node->as.id_expr.cache_entry = e;
+                node->as.id_expr.cache_interp = interp;
+                node->as.id_expr.cache_epoch = interp->env_epoch;
+                return ng_val_clone(&e->value);
             }
             ng_error_print(NG_ERR_UNDEFINED_VAR, "Variavel Nao Definida", interp->current_file, node->line, node->column,
                            "A variavel referenciada nao foi declarada anteriormente.", "Certifique-se de atribuir um valor antes do uso.");
@@ -538,7 +620,29 @@ static NGValue eval_expression(NGInterpreter* interp, NGAstNode* node) {
 
 bool ng_interp_run(NGInterpreter* interp, NGAstNode* program) {
     if (!program) return false;
-    /* Dynamic V "Core 0b": tenta executar via JIT nativo primeiro. */
-    if (ng_jit_run_program(program, interp)) return true;
     return execute_statement(interp, program);
+}
+
+/* Dynamic V "Core 0b": tenta JIT nativo UMA UNICA VEZ no programa raiz.
+   Nunca em sub-blocos, funcoes, modulos ou iteracoes de laco. */
+bool ng_interp_run_jit(NGInterpreter* interp, NGAstNode* program) {
+    if (!program) return false;
+    if (ng_jit_run_program(program, interp)) return true;
+
+    /* Bytecode e uma alternativa OPCIONAL. Padrao = interpretador de AST. */
+    if (interp->use_bytecode) {
+        if (!interp->bc_chunk) {
+            interp->bc_chunk = ng_compile_ast_to_bytecode(program);
+            if (!interp->bc_chunk && interp->diag_enabled) {
+                fprintf(stderr, "[NG-BYTECODE] AST fora do subconjunto suportado; "
+                                "usando interpretador de AST.\n");
+            }
+        }
+        if (interp->bc_chunk) {
+            (void)ng_bytecode_run(interp, interp->bc_chunk);
+            return true;
+        }
+    }
+
+    return ng_interp_run(interp, program);
 }

@@ -1,4 +1,6 @@
-CC ?= clang
+# `?=` nao funciona para CC porque o make ja define CC=cc por padrao.
+# `:=` garante clang por padrao; `make CC=gcc` continua sobrescrevendo.
+CC := clang
 # Otimizacao de tamanho/velocidade: -Os + LTO + secoes separadas e strip.
 # Sobrescreva com: make OPT_LEVEL=-O2 LTO=
 OPT_LEVEL ?= -Os
@@ -6,7 +8,7 @@ LTO ?= -flto
 CFLAGS = -D_GNU_SOURCE -Wall -Wextra -std=c11 $(OPT_LEVEL) $(LTO) -Iinclude \
          -ffunction-sections -fdata-sections \
          -fno-asynchronous-unwind-tables -fno-unwind-tables
-LDFLAGS = -lm -lpthread -lz $(LTO) -Wl,--gc-sections -Wl,-s
+LDFLAGS = -lm -lpthread -lz $(LTO) -Wl,--gc-sections -Wl,-s -ldl
 
 OPENSSL_INC ?= /data/data/com.termux/files/usr/include
 OPENSSL_LIB ?= /data/data/com.termux/files/usr/lib
@@ -55,7 +57,20 @@ else
     CFLAGS += -DNG_NO_SQLITE
 endif
 
-SRC = src/main.c src/lexer.c src/parser.c src/ast.c src/runtime.c src/value.c src/interpreter.c src/module.c src/ng_native_module.c src/ng_json.c src/ng_http.c src/ng_http_client.c src/ng_net_libs.c src/ng_transpiler_lua.c src/ng_stdlib.c src/ng_n3cache.c src/repl.c src/ng_process.c src/ng_dependency.c src/ng_interop.c src/ng_collection.c src/ng_sqlite.c src/ng_print.c src/ng_dynamicv.c src/ng_l2.c src/ng_ir.c src/ng_lua_optimizer.c src/ng_outbuf.c src/ng_jit.c src/ng_qr.c src/ng_cripto.c src/ng_ws.c src/ng_zap.c src/ng_wacore.c
+# X11 (opcional): backend de janela do Nexus Core (NG-Graphics).
+# Sem X11 compilado, o backend headless "null" (sempre presente) continua
+# funcionando; nenhuma plataforma fica sem renderizador de CPU.
+X11_INC ?= /data/data/com.termux/files/usr/include
+X11_LIB ?= /data/data/com.termux/files/usr/lib
+ifeq ($(shell test -f $(X11_INC)/X11/Xlib.h && echo yes),yes)
+    CFLAGS += -DNG_HAS_X11 -I$(X11_INC)
+    LDFLAGS += -L$(X11_LIB) -lX11
+else ifeq ($(shell test -f /usr/include/X11/Xlib.h && echo yes),yes)
+    CFLAGS += -DNG_HAS_X11
+    LDFLAGS += -lX11
+endif
+
+SRC = src/main.c src/lexer.c src/parser.c src/ast.c src/runtime.c src/value.c src/interpreter.c src/ng_bytecode.c src/module.c src/ng_native_module.c src/ng_json.c src/ng_http.c src/ng_http_client.c src/ng_net_libs.c src/ng_transpiler_lua.c src/ng_stdlib.c src/ng_n3cache.c src/repl.c src/ng_process.c src/ng_dependency.c src/ng_interop.c src/ng_collection.c src/ng_sqlite.c src/ng_print.c src/ng_dynamicv.c src/ng_l2.c src/ng_ir.c src/ng_lua_optimizer.c src/ng_outbuf.c src/ng_jit.c src/ng_qr.c src/ng_cripto.c src/ng_ws.c src/ng_zap.c src/ng_wacore.c src/ng_graphics_module.c src/nexus/ng_nexus_core.c src/nexus/ng_nexus_render.c src/nexus/ng_nexus_event.c src/nexus/ng_nexus_image.c src/nexus/ng_nexus_texture.c src/nexus/ng_nexus_backend.c src/nexus/ng_nexus_window_null.c src/nexus/ng_nexus_window_x11.c src/nexus/ng_nexus_window_win32.c src/nexus/ng_nexus_font_data.c src/nexus/ng_nexus_3d.c src/nexus/ng_nexus_gpu_gles.c src/nexus/ng_nexus_window_term.c
 BINDIR = bin
 TARGET = $(BINDIR)/ng
 # Em Android/Termux o /storage costuma ser noexec: os testes rodam uma copia
@@ -88,6 +103,7 @@ $(TARGET): $(SRC)
 	@mkdir -p $(BINDIR)
 	$(CC) $(CFLAGS) $(SRC) -o $(TARGET) $(LDFLAGS)
 	@echo "Build completo: bin/ng gerado com sucesso."
+	@chmod +x $(TARGET)
 
 $(TMPRUN): $(TARGET)
 	@mkdir -p $(dir $(TMPRUN))
@@ -122,6 +138,8 @@ test: $(TMPRUN)
 	@$(TMPRUN) executar testes/30_print_avancado.ng
 	@$(TMPRUN) executar testes/31_info_diag.ng
 	@$(TMPRUN) executar testes/32_correcoes.ng
+	@$(TMPRUN) testes/01_ola_mundo.ng
+	@$(TMPRUN) exe testes/01_ola_mundo.ng
 	@echo "== Todos os testes concluidos com sucesso! =="
 
 test-loop: $(TMPRUN)
@@ -136,7 +154,19 @@ test-json: $(TMPRUN)
 test-print: $(TMPRUN)
 	@bash testes/test_print.sh $(TMPRUN)
 
-test-all: test-loop test-sqlite test-json test-print
+test-cli: $(TMPRUN)
+	@bash testes/test_cli.sh $(TMPRUN)
+
+test-graphics: $(TMPRUN)
+	@bash testes/test_graphics.sh $(TMPRUN)
+
+test-graphics-3d: $(TMPRUN)
+	@bash testes/test_graphics_3d.sh $(TMPRUN)
+
+test-cobrinha: $(TMPRUN)
+	@bash testes/test_cobrinha.sh $(TMPRUN)
+
+test-all: test-loop test-sqlite test-json test-print test-cli test-graphics test-graphics-3d test-cobrinha
 
 bench: $(TMPRUN)
 	@$(TMPRUN) executar testes/bench_long.ng

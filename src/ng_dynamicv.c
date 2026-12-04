@@ -8,6 +8,7 @@
 #include "ng_l2.h"
 #include "ng_ir.h"
 #include "ng_lua_optimizer.h"
+#include "ng_nexus.h"
 #include "ng_error.h"
 
 #include <stdio.h>
@@ -522,6 +523,11 @@ void ng_dynamicv_status(FILE* out) {
     fprintf(out, "Core 0 (C Runtime):   %s\n", state_str(g_dv.core0_state));
     fprintf(out, "Core 1 (Lua Worker):  %s (Worker thread: %s)\n",
             state_str(g_dv.core1_state), g_dv.worker_running ? "SIM" : "NAO (Fallback)");
+    fprintf(out, "Via 3 (Nexus Core):   %s | backend: %s | renderizador: %s\n",
+            ng_nexus_estado() == NG_NEXUS_ESTADO_ABERTO ? "ATIVA (janela aberta)" :
+            ng_nexus_estado() == NG_NEXUS_ESTADO_CONFIGURADO ? "CONFIGURADA (aguardando Abrir)" :
+            ng_nexus_estado() == NG_NEXUS_ESTADO_FECHADO ? "FECHADA" : "OCIOSA (nao usada)",
+            ng_nexus_backend_atual(), ng_nexus_renderizador_atual());
 #ifdef NG_HAS_EMBEDDED_LUA
     fprintf(out, "Lua Embedded C11:     SIM (liblua5.4 via liblua)\n");
 #else

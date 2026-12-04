@@ -1,0 +1,201 @@
+#ifndef NG_NEXUS_INTERNAL_H
+#define NG_NEXUS_INTERNAL_H
+
+/*
+ * ng_nexus_internal.h — estado compartilhado do Nexus Core entre os modulos
+ * internos (nucleo, renderizador, texturas, eventos, backends).
+ * Nao e instalado em include/: faz parte da implementacao.
+ */
+
+#include "ng_nexus.h"
+
+#include <pthread.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include "../compat/windows/pthread.h"
+#endif
+
+#define NG_NEXUS_FILA_EVENTOS 512
+#define NG_NEXUS_MAX_TEXTURAS 4096
+#define NG_NEXUS_TITULO_MAX 128
+#define NG_NEXUS_ERRO_MAX 256
+#define NG_NEXUS_MAX_TECLAS 512
+#define NG_NEXUS_MAX_BACKENDS_EXT 32
+
+typedef struct NGNexusTextura {
+    int id;                 /* 0 = slot livre */
+    int largura, altura;
+    uint32_t* pixels;       /* NULL quando livre */
+} NGNexusTextura;
+
+/* Trava reentrante (recursiva) do contexto. Implementacao:
+   - POSIX: pthread_mutex_t com atributo recursivo;
+   - Windows: CRITICAL_SECTION + dono/depth (thread-local). */
+typedef struct NGNexusMutex NGNexusMutex;
+typedef struct NGNexusMutex {
+#ifdef _WIN32
+    CRITICAL_SECTION cs;
+    void* owner;
+    unsigned long depth;
+#else
+    pthread_mutex_t m;
+#endif
+} NGNexusMutex;
+
+void ng_nexus_mutex_init(NGNexusMutex* m);
+void ng_nexus_trava_lock(NGNexusMutex* m);
+void ng_nexus_trava_unlock(NGNexusMutex* m);
+void ng_nexus_mutex_destroy(NGNexusMutex* m);
+
+typedef struct NGNexusCtx NGNexusCtx;
+/* NGNexusBackend agora e publico (ng_nexus.h) — bibliotecas padrao externas
+   podem registrar backends (OpenGL/Vulkan...) com ng_nexus_backend_registrar. */
+
+struct NGNexusCtx {
+    NGNexusMutex trava;                /* recursiva: API publica e reentrante */
+    bool inicializado;
+    bool registrado_atexit;
+
+    NGNexusEstado estado;
+    NGNexusConfig cfg;
+    char titulo[NG_NEXUS_TITULO_MAX];
+
+    const NGNexusBackend* backend;      /* backend ativo */
+    void* backend_dados;                /* estado por instancia (do proprio backend) */
+    NGNexusRenderizador renderizador;   /* escolhido apos deteccao ("gpu" -> "cpu") */
+    bool aviso_gpu;                     /* pedido de GPU caiu para CPU */
+
+    /* Superficie de renderizacao (CPU). */
+    uint32_t* fb;
+    int fb_l, fb_a;
+
+    /* Recorte e camera. */
+    int clip_x, clip_y, clip_l, clip_a;
+    float cam_x, cam_y, cam_zoom;
+
+    /* ---- Base 3D ---- */
+    bool modo3d;
+    NGNexusMat4 proj3d;                /* projecao (perspectiva/orto) */
+    NGNexusMat4 view3d;                /* view (camera) */
+    float perto3d;                     /* plano perto (clip near) */
+    NGNexusVec3 luz_dir;               /* direcao da luz direcional (mundo) */
+    NGNexusCor luz_cor;
+    NGNexusCor ambiente3d;
+    bool culling3d;
+    float* zbuf;                       /* buffer de profundidade (fb_l*fb_a) */
+    int zbuf_l, zbuf_a;
+    struct NGNexusMalha3D* malhas;     /* pool de malhas */
+    int malhas_cap;
+    int malhas_uso;
+
+    /* Entrada. */
+    NGNexusEvento fila[NG_NEXUS_FILA_EVENTOS];
+    int fila_head, fila_count;
+    bool teclas[NG_NEXUS_MAX_TECLAS];
+    int mouse_x, mouse_y;
+    bool mouse_esq, mouse_meio, mouse_dir;
+    bool fechamento_solicitado;
+
+    /* Recursos. */
+    NGNexusTextura* texturas;
+    int texturas_cap;
+    int texturas_uso;
+
+    /* Loop/tempo. */
+    double t_abrir;
+    double t_ultimo_quadro;
+    double t_fps_acum;
+    int fps_janela;
+    double fps;
+    uint64_t quadro;
+    int fps_alvo;
+    int max_quadros;
+
+    char erro[NG_NEXUS_ERRO_MAX];
+    char status[512];
+};
+
+/* Contexto unico do subsistema (NULL antes de ng_nexus_init). */
+NGNexusCtx* ng_nexus_ctx(void);
+
+/* Caminhos internos: assumem a trava do contexto ja tomada. */
+void ng_nexus_definir_erro(NGNexusCtx* ctx, const char* msg);
+void ng_nexus_definir_erro_fmt(NGNexusCtx* ctx, const char* fmt, ...);
+
+/* Nucleo: reserva/realoca a superficie de renderizacao. */
+bool ng_nexus_alocar_superficie(NGNexusCtx* ctx, int l, int a);
+void ng_nexus_liberar_superficie(NGNexusCtx* ctx);
+
+/* Renderizador (CPU). */
+void ng_nexus_render_reset(NGNexusCtx* ctx);          /* clip total + camera padrao */
+void ng_nexus_render_limpar(NGNexusCtx* ctx, NGNexusCor c);
+void ng_nexus_render_pixel(NGNexusCtx* ctx, int x, int y, NGNexusCor c);
+void ng_nexus_render_linha(NGNexusCtx* ctx, int x1, int y1, int x2, int y2, NGNexusCor c);
+void ng_nexus_render_retangulo(NGNexusCtx* ctx, int x, int y, int l, int a,
+                               NGNexusCor c, bool preenchido);
+void ng_nexus_render_circulo(NGNexusCtx* ctx, int cx, int cy, int r,
+                             NGNexusCor c, bool preenchido);
+void ng_nexus_render_triangulo(NGNexusCtx* ctx, int x1, int y1, int x2, int y2,
+                               int x3, int y3, NGNexusCor c, bool preenchido);
+void ng_nexus_render_texto(NGNexusCtx* ctx, int x, int y, const char* texto,
+                           NGNexusCor c, int escala);
+
+/* Blend src-over (usado por primitivas, texturas e texto). */
+void ng_nexus_blend_px(NGNexusCtx* ctx, int x, int y, NGNexusCor c);
+
+/* Fonte (ng_nexus_font_data.c gerado por tools/gerar_fonte.py). */
+extern const unsigned char ng_fonte_glifos[95][16];
+#define NG_FONTE_LARG 8
+#define NG_FONTE_ALT 16
+#define NG_FONTE_PRIMEIRO 32
+
+/* Imagens (PPM/TGA/BMP/PNG) — codecs proprios, sem dependencias obrigatorias. */
+bool ng_nexus_img_carregar(const char* caminho, uint32_t** px, int* l, int* a,
+                           char* erro, size_t erro_cap);
+bool ng_nexus_img_salvar(const char* caminho, const uint32_t* px, int l, int a,
+                         char* erro, size_t erro_cap);
+
+/* Fila de eventos (compartilhada entre backends e injecao manual). */
+bool ng_nexus_fila_push(NGNexusCtx* ctx, const NGNexusEvento* ev);
+bool ng_nexus_fila_pop(NGNexusCtx* ctx, NGNexusEvento* out);
+void ng_nexus_fila_limpar(NGNexusCtx* ctx);
+void ng_nexus_input_atualizar(NGNexusCtx* ctx, const NGNexusEvento* ev);
+
+/* Backends: retornam a lista compilada nesta build. */
+size_t ng_nexus_backends_disponiveis(const NGNexusBackend** out, size_t max);
+extern const NGNexusBackend ng_backend_null;
+extern const NGNexusBackend ng_backend_terminal;   /* backend terminal (ANSI/ASCII) */
+#ifdef NG_HAS_X11
+extern const NGNexusBackend ng_backend_x11;
+#endif
+#ifdef _WIN32
+extern const NGNexusBackend ng_backend_win32;
+#endif
+
+/* Encerramento de backends registrado via atexit (seguranca extra). */
+void ng_nexus_shutdown_seguro(void);
+
+/* Nome forcado pela API ng_nexus_backend_definir (menor precedencia que env). */
+const char* ng_nexus_backend_forcado_api(void);
+
+/* ---- GPU renderer (ng_nexus_gpu_gles.c) ---- */
+bool ng_gpu_init(int w, int h);
+bool ng_gpu_ready(void);
+void ng_gpu_shutdown(void);
+bool ng_gpu_process(const uint32_t* src, int w, int h, uint32_t* dst);
+const char* ng_gpu_info(void);
+
+/* ---- 3D interno (ng_nexus_3d.c) ---- */
+struct NGNexusMalha3D;
+void ng_nexus_3d_init(NGNexusCtx* ctx);            /* defaults (chamado por init) */
+void ng_nexus_3d_liberar(NGNexusCtx* ctx);         /* libera malhas + zbuf */
+bool ng_nexus_3d_alocar_zbuf(NGNexusCtx* ctx, int l, int a);
+void ng_nexus_3d_liberar_zbuf(NGNexusCtx* ctx);
+void ng_nexus_3d_limpar_profundidade_ctx(NGNexusCtx* ctx);
+
+#endif /* NG_NEXUS_INTERNAL_H */

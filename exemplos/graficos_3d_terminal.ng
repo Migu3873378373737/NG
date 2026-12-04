@@ -1,0 +1,65 @@
+# NG-Graphics 3D — Engrenagens rodando no TERMINAL
+#
+# Motor grafico NG (Nexus Core) suporta 2D + 3D no mesmo framebuffer.
+# Este script usa o backend "terminal": renderiza os quadros 3D por software
+# e desenha no terminal (ANSI 24-bit; ASCII com NG_NEXUS_TERM_ASCII=1).
+#
+# Execucao:
+#   ./ng executar exemplos/graficos_3d_terminal.ng                       # ANSI 24-bit em TTY
+#   NG_NEXUS_TERM_ASCII=1 ./ng executar exemplos/graficos_3d_terminal.ng # ASCII puro
+#   NG_NEXUS_MAX_QUADROS=30 ./ng executar exemplos/graficos_3d_terminal.ng   # CI/headless
+#   NG_NEXUS_BACKEND=terminal ./ng executar exemplos/graficos_3d_terminal.ng
+#
+# (o script ja seleciona Graphics.UsarBackend("terminal"); a variavel
+#  NG_NEXUS_BACKEND tem precedencia sobre a selecao da API.)
+
+Importar @graphics
+
+# --- backend de terminal + janela virtual ---
+Graphics.UsarBackend("terminal")
+Graphics.Configurar(96, 48, "Engrenagens 3D - NG", "cpu")
+Graphics.Abrir()
+
+# --- modo 3D ---
+Graphics.Modo3D(true)                                  # 3D + 2D no mesmo framebuffer
+Graphics.Projecao3D(55.0, 96.0 / 48.0, 0.1, 100.0)     # fov, aspecto, perto, longe
+Graphics.Camera3D(0.0, 1.5, 7.0,  0.0, 0.0, 0.0,  0.0, 1.0, 0.0)
+Graphics.Luz3D(-0.4, -0.7, -1.0, "branco")             # direcional
+Graphics.Ambiente3D("#303030")
+Graphics.Culling3D(true)                               # nao desenha face traseira
+
+# --- tres engrenagens interligadas (malha gerada uma vez, reusada) ---
+EngrenagemA = Graphics.MalhaEngrenagem(0.45, 1.30, 0.55, 14, 0.28, "#e8e8e8")
+EngrenagemB = Graphics.MalhaEngrenagem(0.40, 1.10, 0.55, 12, 0.28, "#ffd27a")
+EngrenagemC = Graphics.MalhaEngrenagem(0.35, 0.95, 0.55, 10, 0.28, "#8fd0ff")
+Piso        = Graphics.MalhaPlano(14.0, 14.0, "#202033")   # piso 3D sob as engrenagens
+
+# centros: B e C ao lado de A, aproximadamente encaixadas
+DistAB = 1.30 + 0.14 + 1.10 + 0.14   # centro-a-centro A<->B
+
+Angulo = 0.0
+
+Enquanto Graphics.Aberto() [
+    Graphics.Limpar3D("#0b0b16")                       # limpa cor + profundidade
+
+    # --- 3D ---
+    Graphics.Desenhar3D(EngrenagemA, -DistAB / 2.0, 0.0, 0.0,   0.0, 0.0, Angulo,          1.0)
+    Graphics.Desenhar3D(EngrenagemB,  DistAB / 2.0, 0.0, 0.0,   0.0, 0.0, -Angulo * 1.17,  1.0)
+    Graphics.Desenhar3D(EngrenagemC,  0.0, -(DistAB + 0.05), 0.0, 0.0, 0.0, Angulo * 1.05, 1.0)
+
+    # piso 3D (plano) sob as engrenagens, para dar referencia
+    Graphics.Desenhar3D(Piso, 0.0, -3.2, 0.0,   0.0, 0.0, 0.0,   1.0)
+
+    # --- 2D por cima (mesmo framebuffer, espaco de tela, sem z-test) ---
+    Graphics.Texto(4, 4, "NG 3D - engrenagens", "amarelo", 1)
+
+    Graphics.Atualizar()
+    Angulo = Angulo + 3.0
+    Graphics.LimitarFPS(30)
+]
+
+Graphics.Modo2D()
+Graphics.Fechar()
+
+Print "Quadros renderizados:"
+Print Graphics.Quadro()

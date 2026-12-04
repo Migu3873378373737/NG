@@ -28,15 +28,27 @@ compatibilidade fica em [`compat/windows/`](compat/windows/).
 :: REPL interativo (sem argumentos)
 ng.exe
 
-:: Executar um programa .ng
-ng.exe executar caminho\para\programa.ng
-
-:: Atalho (equivalente ao comando acima)
+:: Executar um programa .ng — sem a palavra "executar"
 ng.exe caminho\para\programa.ng
+ng.exe caminho\para\programa
+::   acima: procura caminho\para\programa.ng e executa
+
+ng.exe exe caminho\para\programa.ng
+::   execução explícita (alias de "executar")
+
+ng.exe executar caminho\para\programa.ng
+::   forma canônica; flags idênticas (--subinterpreter, --backend=lua)
+
+:: Instalar dependência (alias "i" de "independencia install")
+ng.exe i meupacote
 
 :: Ajuda / versão
 ng.exe ajuda
 ```
+
+A precedência é: **comandos/flags → arquivos NG → REPL**. Um comando
+(`ng versao`, `ng i`, …) vence sobre um arquivo de mesmo nome no diretório;
+`ng.exe --xyz` reporta "flag desconhecida"; `ng.exe` sem argumentos abre o REPL.
 
 No REPL digite `sair` ou `Ctrl+D` para encerrar.
 
@@ -154,6 +166,15 @@ os **mesmos fontes** que geram o `ng.exe`. No Windows:
 ```bat
 cd dist\windows-x64
 for %f in (testes\*.ng) do @ng.exe executar "%f"
+```
+
+A suíte da CLI (`testes/test_cli.sh`, alvo `make test-cli`) valida os atalhos e
+a precedência de resolução (`ng <arquivo>`, `ng <arquivo>.ng`, `ng exe`, `ng i`,
+REPL sem argumentos, erros preservados). Dentro do MSYS2/bash ela roda apontando
+para o executável Windows:
+
+```bash
+bash testes/test_cli.sh ./ng.exe
 ```
 
 Smoke test dos módulos de rede/cripto (executado no Linux na build da porta):

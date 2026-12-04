@@ -45,7 +45,7 @@ static NGLIRNode* ir_from_ast_expr(const NGAstNode* ast) {
             NGLIRNode* n = ng_ir_new(NGLIR_EXPR_LITERAL, ast->line, ast->column);
             n->value = ast->as.literal_expr.value;
             if (n->value.type == NG_VAL_STRING && n->value.as.string)
-                n->value.as.string = strdup(n->value.as.string);
+                n->value.as.string = ng_str_dup(n->value.as.string);
             return n;
         }
         case NG_AST_EXPR_IDENTIFIER: {

@@ -111,7 +111,7 @@ cp bin/ng "$PREFIX/tmp/ng" && chmod +x "$PREFIX/tmp/ng"
 - Erros de léxico, sintaxe ou execução são exibidos sem encerrar o REPL.
 
 ```text
-NG v0.3.0-alpha
+NG v4.0
 REPL interativo. Digite 'sair' ou Ctrl+D para encerrar.
 > Nome = "Miguel"
 > Funcao Saudacao(N) [

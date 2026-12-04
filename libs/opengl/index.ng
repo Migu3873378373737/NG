@@ -1,0 +1,100 @@
+# Biblioteca Padrao: opengl
+# ----------------------------------------------------------------------------
+# Suporte a OpenGL para o NG-Graphics (Nexus Core) — motor 2D + 3D.
+#
+# O nucleo grafico da NG ja e 2D+3D por software (CPU). Esta biblioteca padrao
+# RESERVA o backend "opengl" e expoe a API 3D sob o nome OpenGL.*
+#
+# Um modulo nativo / biblioteca padrao nativa (C) pode registrar um backend
+# OpenGL acelerado em C:
+#
+#     #include "ng_nexus.h"
+#     static NGNexusBackend meu_opengl = {
+#         .nome = "opengl", .disponivel = ..., .abrir = ...,
+#         .fechar = ..., .presentar = ..., .pump = ..., .titulo = ...
+#     };
+#     ng_nexus_backend_registrar(&meu_opengl);   /* ver include/ng_nexus.h */
+#
+# Enquanto nenhum backend "opengl" nativo estiver registrado, Inicializar()
+# cai (com honestidade) para o renderizador CPU/terminal do Nexus Core — a
+# geometria 3D e a API continuam iguais. Ver NG-GRAPHICS.md secao 3D/OpenGL.
+# ----------------------------------------------------------------------------
+Importar @graphics
+
+OpenGL = []
+
+# Ha um backend "opengl" registrado neste processo?
+Função OpenGL_Disponivel() [
+    Y = Graphics.BackendDisponivel("opengl")
+]
+
+# Inicializa janela + modo 3D usando backend OpenGL; cai para CPU se ausente.
+# Devolve verdadeiro se o backend OpenGL acelerado foi usado.
+Função OpenGL_Inicializar(l, a, titulo) [
+    Y = false
+    Se Graphics.BackendDisponivel("opengl") [
+        Graphics.UsarBackend("opengl")
+        Graphics.Configurar(l, a, titulo, "cpu")
+        Se Graphics.Abrir() [
+            Graphics.Modo3D(true)
+            Y = true
+        ]
+    ]
+    Se Y == false [
+        # sem backend OpenGL registrado: CPU (renderizador por software)
+        Graphics.UsarBackend("")
+        Graphics.Configurar(l, a, titulo, "cpu")
+        Graphics.Abrir()
+        Graphics.Modo3D(true)
+        Y = false
+    ]
+]
+
+# Camera 3D: posicao (px,py,pz), alvo (ax,ay,az), cima = +y.
+Função OpenGL_Camera(px, py, pz, ax, ay, az) [
+    Y = Graphics.Camera3D(px, py, pz, ax, ay, az, 0.0, 1.0, 0.0)
+]
+
+# Projecao perspectiva.
+Função OpenGL_Projecao(fov, aspecto, perto, longe) [
+    Y = Graphics.Projecao3D(fov, aspecto, perto, longe)
+]
+
+# Iluminacao direcional + ambiente.
+Função OpenGL_Luz(dx, dy, dz) [ Y = Graphics.Luz3D(dx, dy, dz, "branco") ]
+Função OpenGL_Ambiente(cor) [ Y = Graphics.Ambiente3D(cor) ]
+
+# Limpa cor + profundidade.
+Função OpenGL_Limpar(cor) [ Y = Graphics.Limpar3D(cor) ]
+
+# Malhas.
+Função OpenGL_Cubo(tamanho, cor) [ Y = Graphics.MalhaCubo(tamanho, cor) ]
+Função OpenGL_Esfera(raio, fatias, pilhas, cor) [ Y = Graphics.MalhaEsfera(raio, fatias, pilhas, cor) ]
+Função OpenGL_Cilindro(raio, altura, fatias, cor) [ Y = Graphics.MalhaCilindro(raio, altura, fatias, cor) ]
+Função OpenGL_Plano(largura, profundidade, cor) [ Y = Graphics.MalhaPlano(largura, profundidade, cor) ]
+Função OpenGL_Engrenagem(ri, re, largura, dentes, prof, cor) [ Y = Graphics.MalhaEngrenagem(ri, re, largura, dentes, prof, cor) ]
+
+# Desenha malha com posicao + rotacao graus + escala uniforme.
+Função OpenGL_Desenhar(malha, x, y, z, rx, ry, rz, escala) [
+    Y = Graphics.Desenhar3D(malha, x, y, z, rx, ry, rz, escala)
+]
+
+# Apresenta o quadro.
+Função OpenGL_Atualizar() [ Y = Graphics.Atualizar() ]
+Função OpenGL_Fechar() [ Y = Graphics.Fechar() ]
+
+OpenGL.Disponivel = OpenGL_Disponivel
+OpenGL.Inicializar = OpenGL_Inicializar
+OpenGL.Camera = OpenGL_Camera
+OpenGL.Projecao = OpenGL_Projecao
+OpenGL.Luz = OpenGL_Luz
+OpenGL.Ambiente = OpenGL_Ambiente
+OpenGL.Limpar = OpenGL_Limpar
+OpenGL.Cubo = OpenGL_Cubo
+OpenGL.Esfera = OpenGL_Esfera
+OpenGL.Cilindro = OpenGL_Cilindro
+OpenGL.Plano = OpenGL_Plano
+OpenGL.Engrenagem = OpenGL_Engrenagem
+OpenGL.Desenhar = OpenGL_Desenhar
+OpenGL.Atualizar = OpenGL_Atualizar
+OpenGL.Fechar = OpenGL_Fechar

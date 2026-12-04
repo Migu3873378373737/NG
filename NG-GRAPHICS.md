@@ -1,0 +1,801 @@
+# NG-Graphics / Nexus Core
+
+> Motor gráfico nativo para a linguagem **NG**, exposto ao programador como a biblioteca **`@graphics`** (NG-Graphics).
+>
+> Integração via Via 3 do Dynamic V — subsistema especializado, sem substituir Core 0 / Core 1.
+>
+> **Versão:** NG **4.0** · Nexus Core **4.0** (`NG_NEXUS_VERSAO`).
+
+<p align="center">
+  <img src="docs/assets/nexus-core.png" alt="Nexus Core — By grupo kaliax. Linguagem de Programação NG, motor gráfico." width="260">
+</p>
+
+<p align="center"><em>Marca oficial do Nexus Core (`202490_edit.jpg` → `docs/assets/nexus-core.png`).</em></p>
+
+---
+
+## 1. Estado atual (verificado)
+
+| Item | Estado |
+|---|---|
+| Arquitetura | Integrada (Via 3) |
+| API NG | **75 funções nativas** `Graphics.*` (2D + 3D + GPU + imagem) |
+| Renderização 2D | **Implementada** (software renderer, blend src-over) |
+| Renderização 3D | **Implementada** (software rasterizer, z-buffer, Lambert) |
+| GPU | **Opcional**: OpenGL ES 2.0 via EGL offscreen; fallback CPU |
+| Imagens | Leitura/escrita PPM, BMP, TGA e PNG (JPEG não é lido; converta) |
+| Backends | `null`, `x11`, `win32`, `terminal` + fallback headless |
+| Testes | `make test-graphics`, `make test-graphics-3d`, `make test-cobrinha` |
+| Builds | Nativo Termux/Linux ARM64 ✅, Cross ARM64 ✅, Cross ARM32 ✅, Windows x64 ✅, Android ARM64 ✅ |
+| Runtime com janela | X11 (Linux/Termux) e Win32; fallback headless |
+| Runtime headless | Backend `null` (sempre presente) |
+
+> Esta versão documenta o estado **real** do código: 2D, 3D, GPU opcional,
+> backend de terminal e carregamento de imagens já estão implementados. As
+> seções marcadas como "planejamento" em versões anteriores foram atualizadas.
+
+---
+
+## 2. Diagnóstico da arquitetura NG antes da integração
+
+### 2.1 Componentes relevantes (preservados — nada foi removido)
+
+| Componente | Papel | Arquivo |
+|---|---|---|
+| Runtime principal | Interpretação/execução (via 3 = Core 0) | `src/interpreter.c`, `src/runtime.c`, `src/value.c` |
+| Otimização / IR / bytecode | Core 1 + L2 | `src/ng_l2.c`, `src/ng_ir.c`, `src/ng_jit.c`, `src/ng_n3cache.c` |
+| Dynamic V status | Relatório das 3 vias | `src/ng_dynamicv.c` |
+| Módulos nativos | Registry + loader | `src/ng_native_module.c`, `include/ng_native_module.h` |
+| Importação | `Importar @modulo` → nativo ou `libs/<n>/index.ng` | `src/module.c` |
+| Erros | Tabela oficial (códigos `NG-xxx`) | `include/ng_error.h` |
+| Compatibilidade Windows | pthread/timing/mmap | `compat/windows/*.h` |
+| Makefiles | `Makefile` (nativo), `Makefile.cross`, `Makefile.windows` | |
+
+Pontos de integração descobertos na investigação:
+
+- O loader de módulos procura o nome limpo (`@` removido) no registry global
+  (`ng_native_module_load` em `src/ng_native_module.c`).
+- A assinatura de nativas é `NGValue (*)(NGInterpreter*, NGValue*, size_t)`
+  (ver `ng_val_native_func` em `include/ng_value.h`).
+- A sintaxe NG não tem literais de objeto/tabela; campos são
+  `Nome.campo = v` (TABLE_SET) e `Nome.campo` (TABLE_GET) — portanto a API
+  gráfica usa objetos nativos registrados via `ng_table_set` (mesmo padrão do
+  `@qr`, `@json`).
+- `NG_ERROR` oficial usa `ng_error_print(code, title, file, line, col, desc, suggestion)`.
+
+### 2.2 Design da Via 3 (Nexus Core)
+
+Três vias, cada uma com papel definido:
+
+1. **Core 0** — executa o programa NG (thread do interpretador).
+2. **Core 1** — otimiza (Lua worker opcional, C11, L2 barramento).
+3. **Via 3 / Nexus Core** — processamento gráfico e multimídia (subprocess gráfico integrado).
+
+O Nexus Core **não** duplica o Core 1 nem compete com o barramento L2: desenha
+no framebuffer da própria thread (Core 0).
+
+---
+
+## 3. Arquitetura criada
+
+### 3.1 Mapa de arquivos
+
+| Arquivo | Papel |
+|---|---|
+| `include/ng_nexus.h` | API pública do Nexus Core (ciclo de vida, render, eventos, texturas, FPS) |
+| `src/nexus/ng_nexus_internal.h` | Contexto interno, vtable de backend, mutex, limites |
+| `src/nexus/ng_nexus_core.c` | Contexto único, ciclo de vida, config, backend auto/fallback, loop/FPS, cores, erro/status |
+| `src/nexus/ng_nexus_render.c` | Software renderer: blend src-over, linha, retângulo, círculo, triângulo, texto |
+| `src/nexus/ng_nexus_event.c` | Fila de eventos circular, input (teclas/mouse), codes de teclas |
+| `src/nexus/ng_nexus_image.c` | Codecs de imagem (PPM/TGA/BMP/PNG write; PPM/BMP/TGA/PNG load) |
+| `src/nexus/ng_nexus_texture.c` | Texturas (handles numéricos), sprites com escala, pixels |
+| `src/nexus/ng_nexus_backend.c` | Registro/listagem de backends compilados |
+| `src/nexus/ng_nexus_window_null.c` | Backend headless (`null`, sempre presente) |
+| `src/nexus/ng_nexus_window_x11.c` | Backend X11 (`NG_HAS_X11`) |
+| `src/nexus/ng_nexus_window_win32.c` | Backend Win32/GDI (`_WIN32`) |
+| `src/nexus/ng_nexus_font_data.c` | Fonte bitmap gerada (`tools/gerar_fonte.py` → ImageMagick) |
+| `src/nexus/ng_nexus_3d.c` | Rasterizador 3D por software: matrizes, câmera, z-buffer, malhas |
+| `src/nexus/ng_nexus_gpu_gles.c` | GPU opcional: EGL/OpenGL ES 2.0 offscreen (`dlopen`) + fallback |
+| `src/nexus/ng_nexus_window_term.c` | Backend `terminal` (ANSI/ASCII, teclado raw) |
+| `src/ng_graphics_module.c` | API NG: **75** nativas `Graphics.*` |
+| `include/ng_graphics.h` | Declaração `ng_graphics_module_register` |
+| `src/ng_native_module.c` | Registro `ng_native_module_register("graphics", …)` |
+| `src/ng_dynamicv.c` | Linha de status Via 3 |
+| `include/ng_error.h` | Novo código de erro `NG-601` (NG-Graphics) |
+| `Makefile` / `Makefile.cross` / `Makefile.windows` | Fontes e flags X11 |
+
+### 3.2 Ciclo de vida
+
+```
+ng_nexus_init()      -> lazy: cria contexto + trava recursiva + atexit(ng_nexus_shutdown)
+ng_nexus_configurar()-> valida dimensoes (16..4096, area <= 16 Mi pixels) e renderer
+ng_nexus_abrir()     -> aloca framebuffer, seleciona backend (auto/fallback/headless), abre
+ng_nexus_atualizar() -> apresenta (backend), coleta eventos, conta quadros/FPS, fecha se max_quadros
+ng_nexus_fechar()    -> encerra backend + libera superfície
+ng_nexus_shutdown()  -> idempotente, via atexit
+```
+
+- API pública deve ser chamada pela thread que executa o interpretador (Core 0);
+  backend X11 exige a thread que criou a janela (mesma thread aqui).
+- Mutex **recursivo** do contexto (POSIX `PTHREAD_MUTEX_RECURSIVE`; Windows
+  `CRITICAL_SECTION` + dono/depth), portabilidade via `compat/windows`.
+- `atexit(ng_nexus_shutdown)` garante limpeza mesmo sem `Graphics.Fechar()`.
+
+### 3.3 Renderização
+
+- Framebuffer `uint32_t` em **0xAARRGGBB** (little-endian: B,G,R,A) — compatível com
+  GDI (`BI_RGB`), X11 TrueColor e software renderer.
+- Blend **src-over** em aritmética inteira (sem premultiplicação).
+- Primitivas: pixel, linha (Bresenham), retângulo (preenchido/contorno), círculo
+  (preenchido/ponto-medio), triângulo (preenchido/preenchimento por bordas),
+  texto (fonte bitmap 8×16, ASCII 32–126).
+- Recorte por **viewport** e transformação **câmera 2D** (`tela = (mundo - cam) * zoom`).
+- Texturas/sprites: handles numéricos; cópia com escalonamento (nearest neighbor)
+  e blend src-over; recorte por viewport/câmera.
+
+### 3.4 Backend e fallback
+
+- `NG_NEXUS_BACKEND` sobrescreve a seleção (`null`, `x11`, `win32`, `terminal`).
+- Auto: backend de janela disponível primeiro, senão headless `null`.
+- Pedido de renderer `gpu` → tenta OpenGL ES 2.0 via EGL; se indisponível,
+  cai para CPU com aviso em `Status()`/`Erro()` (não se alega GPU inexistente).
+- Builds sem backend de janela compilam apenas `null` → runtime principal não quebra.
+
+### 3.5 Fonte
+
+`tools/gerar_fonte.py` gera `src/nexus/ng_nexus_font_data.c` (glifos ASCII 32–126,
+célula 8×16) via ImageMagick a partir de `/system/fonts/DroidSansMono.ttf`.
+Fonte committed — sem FreeType no runtime.
+
+### 3.6 Erros
+
+Código oficial novo: **`NG-601`** (`NG_ERR_GRAFICOS`).
+
+---
+
+## 4. API NG-Graphics (`Graphics.*`)
+
+São **75 funções nativas** registradas na tabela `Graphics` (o loader também
+aceita `@ng-graphics`, `@nggraphics` e `@nexus`). Assinaturas utilizadas na
+implementação:
+
+| Família | Funções |
+|---|---|
+| Janela | `Configurar(l, a, titulo, renderer) -> bool`, `Abrir() -> bool`, `Fechar() -> bool`, `Aberto() -> bool`, `Titulo([t])`, `Estado() -> str`, `Dimensoes() -> {largura, altura}`, `Erro() -> str`, `Status() -> str`, `Backend() -> str`, `Backends() -> str`, `Renderizador() -> str`, `Versao() -> str`, `SalvarFrame(caminho) -> bool` |
+| Render | `Limpar([cor])`, `Atualizar() -> bool`, `Pixel(x,y,cor)`, `Linha(...)`, `Retangulo(x,y,l,a,cor[,preenchido])`, `Circulo(cx,cy,raio,cor[,preenchido])`, `Triangulo(x1,y1,x2,y2,x3,y3,cor[,preenchido])`, `Texto(x,y,txt,cor[,escala])` |
+| Cores | `Cores() -> str`, `CorHex(cor) -> str`, `CorRGBA(r,g,b[,a]) -> number` |
+| Texturas/sprites | `Textura(l,a) -> id`, `TexturaCarregar(caminho) -> id`, `TexturaSalvar(id,caminho) -> bool`, `TexturaDestruir(id) -> bool`, `TexturaDimensoes(id) -> {largura,altura}`, `TexturaPixel(id,x,y) -> number`, `TexturaPixelDefinir(id,x,y,cor) -> bool`, `TexturaLimpar(id,cor) -> bool`, `Desenhar(id,x,y) -> bool`, `Sprite(id,sx,sy,sw,sh,x,y[,dw,dh]) -> bool` |
+| Eventos/input | `Evento() -> tabela|null`, `EventoInjetar(tipo,…) -> bool`, `EventoLimpar() -> bool`, `FecharJanela() -> bool`, `TeclaPressionada(t) -> bool`, `TeclaCodigo(nome) -> number`, `Mouse() -> {x,y,botao}` |
+| Tempo/FPS | `FPS() -> number`, `Tempo() -> number`, `Quadro() -> number`, `Dormir(ms) -> bool`, `LimitarFPS(fps) -> bool`, `MaxQuadros() -> number` |
+| Camera | `Camera(x,y[,zoom]) -> bool`, `CameraResetar() -> bool`, `Viewport(x,y,l,a) -> bool`, `ViewportResetar() -> bool` |
+| 3D | `Modo3D`, `Modo2D`, `Em3D`, `Camera3D`, `Projecao3D`, `ProjecaoOrto3D`, `Luz3D`, `Ambiente3D`, `Culling3D`, `Limpar3D`, `LimparProfundidade`, `Malha*`, `Desenhar3D` — ver seção 12 |
+| Backend/GPU | `UsarBackend`, `BackendDisponivel`, `GPU`, `Renderizador` — ver seções 13 e 15 |
+
+Exemplo:
+
+```ng
+Importar @graphics
+
+Graphics.Configurar(800, 600, "NG Game", "auto")
+Graphics.Abrir()
+
+Enquanto Graphics.Aberto() [
+    Graphics.Limpar("preto")
+    Graphics.Retangulo(100, 100, 200, 100, "azul")
+    Graphics.Circulo(400, 300, 50, "vermelho")
+    Graphics.Atualizar()
+]
+
+Graphics.Fechar()
+```
+
+---
+
+## 5. Build e portabilidade
+
+### 5.1 Backends por plataforma
+
+| Plataforma | Backend | Build |
+|---|---|---|
+| Linux x64 / ARM64 (incl. Termux) | `x11` (auto) + `null` | `Makefile` (`-DNG_HAS_X11 -lX11`) ✅ |
+| Android ARM64 / ARM32 | `null` (sem X11 bionic) | `Makefile.cross` (headless) ✅ |
+| Windows x64 | `win32` (GDI) | `Makefile.windows` ✅ |
+| Headless (CI/testes) | `null` | sempre |
+
+- Windows ARM64: não compilado (GDI/ARM64 via mingw não validado neste ambiente);
+  roadmap.
+- GPU: **opcional** na 4.0. O caminho OpenGL ES 2.0 usa `dlopen` em
+  `libEGL.so`/`libGLESv2.so` (sem headers nem link em tempo de build). Em
+  Windows, GPU fica indisponível por padrão (sem EGL) e o pedido `gpu` cai
+  para CPU com aviso honesto.
+
+### 5.2 Verificação
+
+- Build nativo: `make` ✅ (sem erros novos).
+- Cross: `make -f Makefile.cross arm64`, `armhf` ✅ (binários NDK gerados).
+- Windows: `make -f Makefile.windows` ✅ (PE32+ x64 gerado, símbolos GDI corrigidos com `-lgdi32 -luser32`).
+- Não se declarou suporte funcional sem compilação (exceto backend X11 em runtime com
+  display ausente, validado por fallback).
+
+---
+
+## 6. Dependências
+
+| Dependência | Tipo | Uso |
+|---|---|---|
+| `X11/Xlib.h` (+ `xorgproto`) | build-time | Backend X11 (`NG_HAS_X11`) |
+| `libX11` | build/link | Backend X11 |
+| `libpng16` / `zlib` / `libcurl` / `openssl` / `sqlite3` / `sodium` | build-time | Opcional (demais módulos) |
+| `ImageMagick` (`magick`) | build-time (tools) | Geração da fonte bitmap (`tools/gerar_fonte.py`) |
+| **Nenhuma** runtime obrigatória | — | Renderizador CPU + PNG writer próprio; PNG load via zlib se disponível |
+
+---
+
+## 7. Testes
+
+```bash
+make test              # bateria principal
+make test-all          # inclui graphics, 3D, cobrinha e CLI
+make test-graphics     # bash testes/test_graphics.sh
+make test-graphics-3d  # bash testes/test_graphics_3d.sh
+make test-cobrinha     # headless, exemplos/jogo_cobrinha.ng
+```
+
+`testes/test_graphics.sh` valida: API básica, primitivas, texturas/sprites,
+roundtrip PNG/BMP/TGA, câmera/viewport, eventos, loop com `NG_NEXUS_MAX_QUADROS`,
+erros `NG-601`, status Via 3.
+
+`testes/test_graphics_3d.sh` valida: 2D + 3D no mesmo framebuffer, câmera,
+projeções, luz, malhas (incluindo engrenagem), pixels 3D, backend `terminal`,
+seleção de backend e as bibliotecas padrão `@opengl`/`@vulkan`.
+
+Execuções validadas neste ambiente (headless, backend `null`):
+
+- Geração de frames `.png`, `.bmp`, `.tga` — **assinaturas e dimensões OK**.
+- Pixels das primitivas conferidos (azul retângulo, vermelho círculo, verde triângulo,
+  branco linha, amarelo texto — contagem de pixels bate).
+- Texturas: criar/limpar/define pixel/leitura/sprite/save/load roundtrip.
+- Eventos: injetar+consumir teclado/mouse; `TeclaPressionada`, `Mouse`.
+- Loop: `NG_NEXUS_MAX_QUADROS=3` → 3 iterações, `Quadro()==3`, `Estado()=="fechado"`.
+
+---
+
+## 8. Limitações atuais
+
+1. Fonte: ASCII 32–126 apenas (Unicode/acentos renderizam como `?`).
+2. GPU: aceleração limitada a render-to-texture/apresentação; a rasterização de
+   geometria 2D/3D continua no CPU por portabilidade. Em Windows, sem EGL.
+3. Wayland: não implementado (backend X11 só); Android sem display nativo.
+4. `NG_NEXUS_MAX_QUADROS` fecha a janela após N frames (modo headless/CI).
+5. Touch: entrada por injeção/mouse; `WM_TOUCH` não exposto no SDK mingw usado.
+6. **JPEG não é lido pelo motor.** Use PNG (recomendado), BMP, TGA ou PPM.
+7. Áudio e física ainda não fazem parte do Nexus Core.
+
+---
+
+## 9. Próximos passos
+
+1. Fontes TTF/OTF e atlas de sprites.
+2. Aceleração de geometria na GPU (shaders) e backends Vulkan/Metal.
+3. Eventos touch e Wayland.
+4. Exportação/aplicação (`ng son compilar`) — ver seção 10.
+5. Integração com Áudio (Via 3 estendido) e física.
+
+---
+
+## 10. Investigação: comando futuro `ng son compilar <arquivo.ng> --todas-arquiteturas`
+
+**Conclusão: o comando não existe hoje.** `src/main.c` implementa apenas os subcomandos
+de runtime/compilação já existentes (`executar`, `verificar`, `compilar`, `instalar`,
+`independencia`, `dynamicv`, `des`, `limpar-cache`, …) — não há comando `son`.
+
+**Investigação executada sobre o estado atual:**
+
+- Pipeline de build existente: `Makefile` (nativo), `Makefile.cross` (NDK arm64/armhf,
+  x86_64, i686), `Makefile.windows` (mingw x64) — todos com lista de fontes centralizada.
+- Toolchains presentes no ambiente: NDK r29 (arm64 + armhf), mingw `x86_64-w64-mingw32-clang`.
+- Nenhum empacotador/Packaging (APK, AppImage, MSIX) presente.
+- `Makefile.cross` já usa `-DNG_NO_CURL -DNG_NO_SQLITE -DNG_NO_ZLIB` (evita deps ausentes no NDK).
+
+**Decisão:** **não** implementar exportador falso. A evolução planejada é por etapas:
+
+1. Reusar a lista de `SRC` existente em camadas por alvo (`arm64`, `armhf`, `x86_64`, `x86`, `win32-x64`).
+2. Adicionar detecção de toolchains faltantes (NDK, mingw, sysroot) com mensagens claras.
+3. Empacotar artefatos por etapa (runtime + assets + `libs/<n>/index.ng`), validando build
+   em cada alvo antes de declarar "todas as arquiteturas".
+
+---
+
+## 11. Uso rápido
+
+```bash
+# headless (CI / testes)
+NG_NEXUS_BACKEND=null NG_NEXUS_MAX_QUADROS=60 ./bin/ng executar exemplos/graficos_basico.ng
+
+# com janela (Linux/X11)
+./bin/ng executar exemplos/graficos_basico.ng
+
+# teste automatizado
+make test-graphics
+```
+
+---
+
+## 12. Base 3D — motor suporta 2D + 3D
+
+O Nexus Core agora é **2D + 3D no mesmo framebuffer**. A API 2D existente
+continua intacta; o modo 3D é **aditivo**. O renderizador 3D é por software
+(rasterizador de triângulos) sobre a mesma superfície CPU, portanto funciona
+em qualquer backend (null/terminal/X11/Win32/OpenGL/Vulkan...).
+
+### 12.1 Pipeline 3D
+
+```
+modelo (TRS: posicao + rotacao graus XYZ + escala)
+   -> view (camera 3D: eye/center/up, "look-at")
+   -> projecao (perspectiva OpenGL ou ortografica)
+   -> clip contra o plano "perto" (near)
+   -> perspective divide -> NDC -> tela (pixels)
+   -> z-test (z-buffer float) + rasterizacao com interpolacao perspectiva-correta
+   -> sombreamento Lambert simples (ambiente + luz direcional, fabs(dot))
+```
+
+### 12.2 API NG (`@graphics`, prefixo `Graphics.*`)
+
+| Função | Efeito |
+|---|---|
+| `Graphics.Modo3D(ativo)` | liga/desliga o modo 3D (2D e 3D coexistem) |
+| `Graphics.Modo2D()` | volta ao modo 2D |
+| `Graphics.Em3D()` | verdadeiro se o modo 3D está ligado |
+| `Graphics.Camera3D(px,py,pz, ax,ay,az [,ux,uy,uz])` | posição, alvo e "cima" (padrão 0,1,0) |
+| `Graphics.Camera3DResetar()` | câmera (0,0,5)→origem + perspectiva 60° |
+| `Graphics.Projecao3D(fov, aspecto, perto, longe)` | perspectiva; `aspecto<=0` usa proporção do framebuffer |
+| `Graphics.ProjecaoOrto3D(esq,dir,baixo,cima,perto,longe)` | projeção ortográfica |
+| `Graphics.Luz3D(dx,dy,dz [,cor])` | luz direcional (direção para onde a luz vai) + cor |
+| `Graphics.Ambiente3D(cor)` | luz ambiente |
+| `Graphics.Culling3D(ativo)` | descarta faces traseiras (winding CCW = frente) |
+| `Graphics.Limpar3D(cor)` | limpa cor **e** profundidade |
+| `Graphics.LimparProfundidade()` | limpa só o z-buffer |
+| `Graphics.Limpar(cor)` | em modo 3D também limpa a profundidade |
+| `Graphics.MalhaCubo(tam [,cor])` | id da malha |
+| `Graphics.MalhaEsfera(raio, fatias, pilhas [,cor])` | id da malha |
+| `Graphics.MalhaCilindro(raio, altura, fatias [,cor])` | id da malha |
+| `Graphics.MalhaPlano(largura, profundidade [,cor])` | id da malha (plano XZ, +y) |
+| `Graphics.MalhaEngrenagem(raio_interno, raio_externo, largura, dentes, profundidade_dente [,cor])` | id da malha — **engrenagem** estilo GLUT |
+| `Graphics.MalhaCriar(vertices [,indices [,cor]])` | malha customizada; `vertices` = array plano `[x,y,z,...]`, `indices` = array de índices (vazio = sopa de triângulos); normais por face calculadas |
+| `Graphics.MalhaDestruir(id)` | libera a malha |
+| `Graphics.Desenhar3D(malha, x,y,z [,rx,ry,rz [,escala [,sy,sz]]])` | desenha; rotação em graus; escala uniforme ou `sx,sy,sz` |
+
+**Primitivas 2D** (`Retangulo`, `Circulo`, `Linha`, `Triangulo`, `Texto`...)
+continuam funcionando em espaço de tela, **sem z-test**, inclusive por cima de
+3D no mesmo quadro. `Graphics.Limpar` aplica à camada de cor; 3D respeita z-buffer.
+
+### 12.3 Nível C (API pública, `include/ng_nexus.h`)
+
+`ng_nexus_modo3d`, `ng_nexus_camera3d`, `ng_nexus_projecao3d`,
+`ng_nexus_projecao_orto3d`, `ng_nexus_luz3d`, `ng_nexus_ambiente3d`,
+`ng_nexus_culling3d`, `ng_nexus_limpar_profundidade`, `ng_nexus_malha_criar`,
+`ng_nexus_malha_definir`, `ng_nexus_malha_destruir`, `ng_nexus_malha_cubo`,
+`ng_nexus_malha_esfera`, `ng_nexus_malha_cilindro`, `ng_nexus_malha_plano`,
+`ng_nexus_malha_engrenagem`, `ng_nexus_desenhar3d`, `ng_nexus_desenhar3d_matriz`,
+`ng_nexus_mat4_trs`, `NGNexusVec3`, `NGNexusMat4`, `NGNexusVertice3D`.
+Módulo de referência: `src/nexus/ng_nexus_3d.c`.
+
+---
+
+## 13. Backends acelerados: biblioteca padrão OpenGL **e** Vulkan
+
+O motor foi estruturado para que **uma biblioteca padrão possa registrar um
+backend acelerado**. O núcleo não depende de OpenGL nem Vulkan; quando nenhum
+backend acelerado está registrado, tudo roda no renderizador **CPU/terminal**
+(com fallback honesto — não se alega aceleração que não existe).
+
+### 13.1 Contrato público de backend (`include/ng_nexus.h`)
+
+```c
+typedef struct NGNexusBackend {
+    const char* nome;                                   /* ex.: "opengl" / "vulkan" */
+    bool (*disponivel)(void);                           /* NULL = sempre */
+    bool (*abrir)(struct NGNexusCtx*, char* erro, size_t cap);
+    void (*fechar)(struct NGNexusCtx*);                 /* NULL ok */
+    void (*presentar)(struct NGNexusCtx*);              /* apresenta o quadro */
+    void (*pump)(struct NGNexusCtx*);                   /* eventos; NULL ok */
+    void (*titulo)(struct NGNexusCtx*, const char*);    /* NULL ok */
+} NGNexusBackend;
+
+bool ng_nexus_backend_registrar(const NGNexusBackend* backend); /* registra */
+bool ng_nexus_backend_registrado(const char* nome);             /* consulta */
+bool ng_nexus_backend_definir(const char* nome);                /* força; "" = auto */
+```
+
+Framebuffer: `uint32_t` `0xAARRGGBB`, `ctx->fb`, `ctx->fb_l`/`ctx->fb_a`
+(`struct NGNexusCtx` interno em `src/nexus/ng_nexus_internal.h`). Um backend
+acelerado pode ignorar o framebuffer CPU e renderizar por conta própria,
+desde que apresente o resultado. Registre **antes** de `Abrir()`. A seleção é
+`NG_NEXUS_BACKEND` (env) > `ng_nexus_backend_definir` > "auto"; "auto" prefere
+janela real, e "terminal"/"null" ficam por último. Backend desconhecido →
+erro honesto; falha de abertura de backend não-headless cai para `null`.
+
+### 13.2 Biblioteca padrão nativa (ex.: `@opengl`, `@vulkan`)
+
+Uma biblioteca padrão nativa em C combina `ng_native_module_register` com
+`ng_nexus_backend_registrar`:
+
+```c
+#include "ng_native_module.h"
+#include "ng_nexus.h"
+
+static NGNexusBackend meu_opengl = { .nome = "opengl", /* ... callbacks ... */ };
+static NGNexusBackend meu_vulkan = { .nome = "vulkan", /* ... callbacks ... */ };
+
+static void carregar(NGInterpreter* interp) {
+    (void)interp;
+    ng_nexus_backend_registrar(&meu_opengl);   /* OpenGL */
+    ng_nexus_backend_registrar(&meu_vulkan);   /* Vulkan  */
+}
+
+/* ponto de entrada chamado pelo runtime */
+void ng_minha_lib_register(void) { ng_native_module_register("opengl", carregar); }
+```
+
+Depois, em NG: `Importar @opengl` / `Importar @vulkan`, `Graphics.UsarBackend("opengl")`
+(ou `NG_NEXUS_BACKEND=opengl`) e a mesma API 2D+3D roda no backend acelerado.
+
+### 13.3 Bibliotecas padrão NG incluídas (`libs/`)
+
+- `libs/opengl/index.ng` → `Importar @opengl`, namespace `OpenGL.*`
+  (`OpenGL.Disponivel`, `OpenGL.Inicializar`, `OpenGL.Camera`, `OpenGL.Projecao`,
+  `OpenGL.Luz`, `OpenGL.Ambiente`, `OpenGL.Limpar`, `OpenGL.Cubo`, `OpenGL.Esfera`,
+  `OpenGL.Cilindro`, `OpenGL.Plano`, `OpenGL.Engrenagem`, `OpenGL.Desenhar`,
+  `OpenGL.Atualizar`, `OpenGL.Fechar`). `Inicializar` reserva o backend
+  `"opengl"` e **cai para CPU** se nenhum backend nativo `"opengl"` estiver registrado.
+- `libs/vulkan/index.ng` → `Importar @vulkan`, namespace `Vulkan.*` (mesma API,
+  backend `"vulkan"`).
+
+`Graphics.BackendDisponivel(nome)` informa se o backend existe;
+`Graphics.Backends()` lista os compilados/registrados.
+
+---
+
+## 14. Backend `terminal` — 3D (e 2D) no terminal
+
+`ng_nexus_window_term.c`: backend de terminal sempre disponível.
+**Não entra no modo `auto`**; selecione explicitamente:
+
+```ng
+Importar @graphics
+Graphics.UsarBackend("terminal")      # ou env NG_NEXUS_BACKEND=terminal
+Graphics.Configurar(96, 48, "Demo", "cpu")
+Graphics.Abrir()
+```
+
+- **ANSI 24-bit**: meio-bloco `▀`, dois pixels verticais por célula, `\x1b[H`
+  por quadro, cursor oculto/restaurado; reamostra para o tamanho do terminal
+  (`ioctl TIOCGWINSZ`; `_WIN32` 80x24); reserva 1 linha.
+- **ASCII puro**: rampa ` .:-=+*#%@`, sem cores; em pipe/arquivo sem escape codes (rola); em TTY só `\x1b[H` para redesenhar no lugar.
+- Auto: ANSI se `isatty(stdout)`, senão ASCII (ideal para CI/logs).
+- Env: `NG_NEXUS_TERM_ASCII=1`, `NG_NEXUS_TERM_ANSI=1`,
+  `NG_NEXUS_TERM_LARGURA`/`NG_NEXUS_TERM_ALTURA`, `NG_NEXUS_MAX_QUADROS`.
+
+### Exemplo: engrenagens rodando no terminal
+
+`exemplos/graficos_3d_terminal.ng` — três `MalhaEngrenagem` interligadas
+girando + piso 3D + texto 2D por cima, backend terminal:
+
+```bash
+./ng executar exemplos/graficos_3d_terminal.ng
+NG_NEXUS_TERM_ASCII=1 ./ng executar exemplos/graficos_3d_terminal.ng
+NG_NEXUS_MAX_QUADROS=30 ./ng executar exemplos/graficos_3d_terminal.ng   # CI
+```
+
+### Teste automatizado
+
+```bash
+make test-graphics-3d        # testes/test_graphics_3d.sh
+make test-all                # inclui test-graphics + test-graphics-3d
+```
+
+---
+
+## 15. Aceleração da GPU (OpenGL ES) + fallback CPU
+
+O renderizador é **ortogonal ao backend de saída**. Pedir `"gpu"`:
+
+```ng
+Graphics.Configurar(640, 480, "Jogo", "gpu")     # ou "cpu" / "auto"
+Graphics.Abrir()
+Print Graphics.Renderizador()                    # "gpu" ou "cpu"
+Print Graphics.GPU()                             # ex.: "OpenGL ES: Adreno ... | OpenGL ES 3.2 ..."
+```
+
+- `NG_NEXUS_RENDER_GPU` → tenta **OpenGL ES 2.0 via EGL** (`src/nexus/ng_nexus_gpu_gles.c`).
+  **Sem dependência em tempo de build**: `dlopen`/`dlsym` de `libEGL.so` +
+  `libGLESv2.so` (Android `/system`, Mesa, ...); **sem headers GL**.
+- Contexto EGL **offscreen (pbuffer)** + GLES2; **nenhuma janela GL exigida**;
+  funciona junto com qualquer backend de saída (`terminal`, `null`, `x11`, `win32`, ...).
+- Pipeline GPU **render-to-texture**: o frame é enviado como textura, renderizado
+  na GPU (fullscreen quad + shader passthrough em FBO), lido de volta
+  (`glReadPixels`) para o framebuffer, e então apresentado pelo backend.
+  A rasterização de geometria (2D/3D) continua no CPU por portabilidade — a
+  GPU faz render-to-texture + apresentação + (por contrato de backend, um
+  backend `"opengl"`/`"vulkan"` registrado pode renderizar 100% na GPU).
+- **Fallback honesto**: se `libEGL`/`libGLESv2` ausentes ou contexto falha,
+  `renderizador` cai para `"cpu"`, `Graphics.Renderizador()=="cpu"`,
+  `Graphics.GPU()==""`, erro informativo em `Graphics.Erro()`. Não se alega
+  aceleração inexistente. Em `_WIN32`, GPU indisponível por padrão (use
+  backend acelerado registrado).
+- 3D (`Modo3D`) usa o mesmo framebuffer; em `gpu`, o z-buffer/software-render
+  alimenta o pipeline GPU. **2D + 3D + GPU coexistem.**
+
+Nível C: `ng_nexus_gpu_*` interno; `ng_nexus_gpu_info()` público.
+
+---
+
+## 16. Jogo da cobrinha (Nokia) — `exemplos/jogo_cobrinha.ng`
+
+Cobrinha estilo Nokia **100% em NG** sobre NG-Graphics, com **aceleração da
+GPU** (`Graphics.Configurar(..., "gpu")`). Lógica em NG puro; corpo da cobra
+como lista JSON `[[x,y],...]` (cauda→cabeça); maca pseudo-aleatória (LCG);
+pontos; colisão com parede/autocolisão; game over; HUD.
+
+```bash
+./ng executar exemplos/jogo_cobrinha.ng                                # janela (X11/Win32), GPU
+NG_NEXUS_BACKEND=terminal ./ng executar exemplos/jogo_cobrinha.ng      # terminal + teclado raw + GPU
+bash ng.sh executar exemplos/jogo_cobrinha.ng
+# teste headless (CI):
+NG_NEXUS_BACKEND=null NG_NEXUS_MAX_QUADROS=24 ./ng executar exemplos/jogo_cobrinha.ng
+make test-cobrinha
+```
+
+**Controles:** setas / **WASD**; **Q** ou **ESC** sai. Backend `terminal`:
+modo raw + não-bloqueante, teclas injetadas como `NG_NEXUS_EVT_TECLA`
+(setas ANSI `ESC [A/B/C/D`, WASD, ESC; release automático no quadro seguinte,
+terminal não tem keyup); stdin restaurado ao fechar. Backends de janela usam o
+caminho de eventos nativo. `Graphics.TeclaPressionada`, `Graphics.Evento`,
+`Graphics.FecharJanela`, `Graphics.LimitarFPS`, `Graphics.Quadro`.
+
+---
+
+## 17. Tim-tim por tim-tim: o ciclo completo de um frame
+
+Esta seção explica o motor **passo a passo**, do `Importar` até o `Fechar`,
+mostrando o que cada camada faz. A referência de código está entre parênteses.
+
+### 17.1 Passo 0 — importar o módulo
+
+```ng
+Importar @graphics
+```
+
+1. O parser cria um nó `NG_AST_STMT_IMPORT`.
+2. O loader de módulos procura `graphics` no registry nativo
+   (`src/ng_native_module.c`).
+3. `ng_graphics_module_register()` registra os nomes `graphics`, `ng-graphics`,
+   `nggraphics` e `nexus` (`src/ng_graphics_module.c`).
+4. `load_graphics()` monta uma `NGTable` e registra as **75** funções nativas
+   (`Graphics.Configurar`, `Graphics.Abrir`, …) no escopo global.
+5. A partir daí, `Graphics.X(...)` é uma chamada de função nativa normal: o
+   interpretador valida os argumentos e chama a função C correspondente.
+
+### 17.2 Passo 1 — configurar
+
+```ng
+Graphics.Configurar(800, 600, "NG Game", "auto")
+```
+
+1. `ng_graphics_module.c` valida tipos (número/string) e faixas.
+2. `ng_nexus_init()` é preguiçoso: cria o contexto único, a **mutex recursiva**,
+   a câmera 3D padrão e registra `atexit(ng_nexus_shutdown)`.
+3. `ng_nexus_configurar()` valida largura/altura (16..4096 e área ≤ 16 Mi
+   pixels), guarda título e escolhe o renderizador: `cpu`, `gpu` ou `auto`.
+4. O estado passa de `NULO` para `CONFIGURADO`. A janela ainda **não** existe.
+
+### 17.3 Passo 2 — abrir
+
+```ng
+Graphics.Abrir()
+```
+
+1. Se o estado já é `ABERTO`, retorna `true` (idempotente).
+2. Aloca o **framebuffer** `uint32_t[l * a]` no formato `0xAARRGGBB`
+   (little-endian: B,G,R,A).
+3. `ng_nexus_render_reset()` zera câmera/viewport 2D e contadores.
+4. Se o renderizador pedido é `gpu`, tenta `ng_gpu_init()`:
+   `dlopen("libEGL.so")` + `dlopen("libGLESv2.so")`, cria contexto EGL
+   **offscreen (pbuffer)** e um FBO. Falhou? Marca aviso e volta para `cpu`.
+5. Escolhe o backend de saída (`null`, `x11`, `win32` ou `terminal`) e chama
+   `abrir()`; se o backend falhar, cai para `null` (headless).
+6. Estado → `ABERTO`. `Graphics.Backend()`, `Graphics.Renderizador()` e
+   `Graphics.GPU()` já refletem a escolha real.
+
+### 17.4 Passo 3 — limpar o quadro
+
+```ng
+Graphics.Limpar("preto")
+```
+
+1. A cor textual (`"preto"`, `"azul"`, `"#ff8800"`, …) é convertida para
+   `0xAARRGGBB` pela tabela de cores.
+2. O framebuffer inteiro é preenchido com a cor.
+3. Se o modo 3D estiver ativo, o **z-buffer** também é limpo.
+
+### 17.5 Passo 4 — desenhar 2D
+
+```ng
+Graphics.Retangulo(100, 100, 200, 100, "azul")
+Graphics.Circulo(400, 300, 50, "vermelho")
+Graphics.Linha(0, 0, 799, 599, "branco")
+Graphics.Texto(20, 20, "NG", "amarelo", 2)
+```
+
+Cada primitiva passa por:
+
+1. **Validação** de tipos/faixas no módulo NG.
+2. **Transformação de câmera 2D**: `tela = (mundo - camera) * zoom`.
+3. **Recorte** contra o viewport.
+4. **Rasterização** por software no framebuffer:
+   - retângulo: preenchimento ou contorno;
+   - círculo: ponto médio, preenchido ou contorno;
+   - linha: Bresenham;
+   - triângulo: preenchimento por bordas;
+   - texto: fonte bitmap embutida 8×16 (ASCII 32–126), com escala.
+5. **Blend src-over** em aritmética inteira (sem premultiplicação).
+
+### 17.6 Passo 5 — texturas e imagens
+
+```ng
+Logo = Graphics.TexturaCarregar("docs/assets/nexus-core.png")
+Graphics.Desenhar(Logo, 55, 43)
+```
+
+1. `TexturaCarregar(caminho)` detecta o formato pela extensão/conteúdo.
+2. `src/nexus/ng_nexus_image.c` decodifica:
+   - **PPM** P6/P3, **BMP** 24/32, **TGA** tipo 2/10 (RLE), **PNG** (via zlib
+     quando disponível); **JPEG não é suportado**.
+3. Os pixels viram `uint32_t` no formato do framebuffer.
+4. A textura recebe um **handle numérico** (id) e fica no contexto.
+5. `Desenhar`/`Sprite` copiam os pixels para o framebuffer com
+   **escalonamento nearest-neighbor** e blend src-over, respeitando
+   viewport/câmera.
+6. `TexturaSalvar(id, caminho)` grava PPM/BMP/TGA/PNG; `TexturaDestruir(id)`
+   libera o handle. `SalvarFrame(caminho)` grava o framebuffer inteiro.
+
+### 17.7 Passo 6 — desenhar 3D (opcional)
+
+```ng
+Graphics.Modo3D(true)
+Graphics.Camera3D(0, 1.5, 6,  0, 0, 0)
+Graphics.Projecao3D(60, 0, 0.1, 100)
+Graphics.Luz3D(-0.4, -1, -0.6, "branco")
+Peca = Graphics.MalhaEngrenagem(0.6, 1.0, 0.4, 16, 0.25, "laranja")
+Graphics.Desenhar3D(Peca, 0, 0, 0, 20, 35, 0)
+```
+
+1. `Modo3D(true)` liga o pipeline 3D; o 2D continua disponível por cima.
+2. `Malha*` gera vértices/índices e normais por face (cubo, esfera, cilindro,
+   plano, engrenagem ou malha customizada).
+3. `Desenhar3D` monta a matriz **TRS** (translação × rotação × escala).
+4. Pipeline por triângulo:
+   - **view** (look-at) → **projeção** (perspectiva/ortográfica);
+   - **clip** contra o plano `near`;
+   - **perspective divide** → NDC → tela;
+   - **culling** opcional de faces traseiras;
+   - **z-test** no z-buffer float com interpolação perspectiva-correta;
+   - **Lambert** simples: ambiente + luz direcional (`fabs(dot)`).
+5. O resultado cai no mesmo framebuffer, então 2D e 3D compartilham a imagem.
+
+### 17.8 Passo 7 — GPU (opcional)
+
+Se `Configurar(..., "gpu")` e EGL/GLES existirem:
+
+1. `ng_gpu_init()` cria o contexto offscreen e o FBO.
+2. O framebuffer CPU é enviado como **textura** (`glTexImage2D`).
+3. Um **fullscreen quad** com shader passthrough renderiza no FBO.
+4. `glReadPixels` traz o resultado de volta ao framebuffer.
+5. O backend de saída apresenta a imagem normalmente.
+
+Sem EGL/GLES (ou em Windows), o motor usa **CPU** e informa isso em
+`Graphics.Renderizador()` / `Graphics.Erro()`.
+
+### 17.9 Passo 8 — apresentar
+
+```ng
+Graphics.Atualizar()
+```
+
+1. O backend apresenta o framebuffer:
+   - `x11`: `XPutImage`;
+   - `win32`: `StretchDIBits`;
+   - `terminal`: ANSI truecolor/ASCII;
+   - `null`: apenas conta o quadro.
+2. Eventos pendentes são coletados (teclado/mouse/fechar).
+3. `Quadro()` incrementa, `FPS()`/`Tempo()` são atualizados.
+4. Se `NG_NEXUS_MAX_QUADROS` estiver definido, fecha sozinho ao atingir o
+   limite (modo headless/CI).
+
+### 17.10 Passo 9 — fechar
+
+```ng
+Graphics.Fechar()
+```
+
+1. `ng_nexus_fechar()` encerra o backend e libera a superfície.
+2. Estado → `FECHADO`; uma nova `Configurar`/`Abrir` é permitida.
+3. Se o programa esquecer de fechar, `atexit(ng_nexus_shutdown)` limpa tudo de
+   forma idempotente.
+
+> **Threads:** toda a API deve ser chamada pela thread do interpretador (Core 0),
+> pois X11/Win32 exigem a thread que criou a janela. O contexto usa mutex
+> recursiva por segurança.
+
+### 17.11 Exemplo completo comentado
+
+```ng
+Importar @graphics
+
+Graphics.Configurar(640, 480, "Tim-tim por tim-tim", "auto")  # valida + guarda config
+Graphics.Abrir()                                               # aloca framebuffer + backend
+
+Logo = Graphics.TexturaCarregar("docs/assets/nexus-core.png")  # PNG -> textura
+Print Graphics.TexturaDimensoes(Logo)
+
+Enquanto Graphics.Aberto() [
+    Graphics.Limpar("preto")            # cor (+ z-buffer se 3D)
+    Graphics.Desenhar(Logo, 55, 0)      # blit da textura
+    Graphics.Texto(20, 440, "Nexus Core", "branco", 2)
+    Graphics.Retangulo(20, 400, 600, 4, "azul")
+    Graphics.Atualizar()                # apresenta + eventos + FPS
+]
+
+Graphics.Fechar()                       # libera backend/superfície
+```
+
+---
+
+## 18. A marca Nexus Core (`202490_edit.jpg`)
+
+<p align="center">
+  <img src="docs/assets/nexus-core.png" alt="Nexus Core — By grupo kaliax. Linguagem de Programação NG, motor gráfico." width="300">
+</p>
+
+A arte oficial do motor — **“Nexus Core · By grupo kaliax · Linguagem de
+Programação NG, motor gráfico”** — faz parte da identidade visual do projeto.
+O arquivo original é `202490_edit.jpg` (JPEG 531×554).
+
+Como o carregador do Nexus Core lê **PNG/BMP/TGA/PPM** e **não lê JPEG**, a
+versão usada pelo motor é `docs/assets/nexus-core.png`, gerada a partir do
+original:
+
+```bash
+convert 202490_edit.jpg docs/assets/nexus-core.png   # ImageMagick
+# ou: magick 202490_edit.jpg docs/assets/nexus-core.png
+```
+
+O PNG mantém as dimensões 531×554 e é carregado como qualquer textura:
+
+```ng
+Importar @graphics
+
+Graphics.Configurar(531, 554, "Nexus Core", "auto")
+Graphics.Abrir()
+
+Logo = Graphics.TexturaCarregar("docs/assets/nexus-core.png")
+Se Logo == 0 [
+    Print "Falha ao carregar o logo: " + Graphics.Erro()
+] Senao [
+    Graphics.Limpar("preto")
+    Graphics.Desenhar(Logo, 0, 0)
+    Graphics.Atualizar()
+    Graphics.SalvarFrame("nexus-core-frame.png")
+]
+
+Graphics.Fechar()
+```
+
+- `TexturaCarregar` devolve `0` em caso de falha; detalhes em `Graphics.Erro()`.
+- `TexturaDimensoes(Logo)` retorna `{largura, altura}` (aqui 531×554).
+- `SalvarFrame` grava o quadro atual em PPM/BMP/TGA/PNG.
+- Para usar a arte como ícone de janela/asset de jogo, basta referenciar o PNG.
+
+A imagem também aparece no topo deste documento, no `README.md` e na seção 19 da
+`DOCUMENTACAO.md`, identificando publicamente o motor gráfico da NG.

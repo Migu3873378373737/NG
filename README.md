@@ -1,8 +1,43 @@
 # NG (Next Generation) Language
 
 > 📘 **Documentação completa da linguagem**: [`DOCUMENTACAO.md`](DOCUMENTACAO.md)
+>
+> 🎨 **Motor gráfico (Nexus Core)**: [`NG-GRAPHICS.md`](NG-GRAPHICS.md)
 
-Linguagem de programação independente, com identidade sintática própria, interpretador nativo, AST modular e CLI construído em **C puro (padrão ISO C11)**.
+<p align="center">
+  <img src="docs/assets/nexus-core.png" alt="Nexus Core — motor gráfico da NG" width="260">
+</p>
+
+Linguagem de programação independente, com identidade sintática própria, interpretador nativo, AST modular e CLI construído em **C puro (padrão ISO C11)**. A versão atual é a **NG 4.0**, que consolida o motor gráfico **Nexus Core** e adiciona uma **VM de bytecode** como caminho de execução padrão.
+
+---
+
+## Novidades da versão 4.0
+
+A versão 4.0 reúne o trabalho mais recente do projeto. Resumo do que mudou:
+
+- **VM de bytecode ligada por padrão.** O programa é compilado da AST para um
+  chunk de instruções uma única vez e executado por uma VM stack-based com
+  inline cache de variáveis. O interpretador de AST continua intacto e é o
+  **fallback seguro** para qualquer construção fora do subconjunto suportado.
+  Para forçar a AST: `NG_USE_BYTECODE=0`.
+- **JIT desligado por padrão.** O JIT nativo (mmap RWX) permanece disponível,
+  mas não é ativado automaticamente; use `NG_JIT_FORCE=1` para ligá-lo.
+- **Strings com refcount e inline caches de variáveis.** Redução de alocações e
+  de buscas em escopo. O benchmark completo caiu de ~5,35 s para a faixa de
+  ~3,05–3,10 s neste ambiente, sem alterar a semântica.
+- **Motor gráfico Nexus Core consolidado.** São **75 funções nativas**
+  `Graphics.*`: janela, ciclo de frame, primitivas 2D, cores, texto, texturas,
+  imagens (PPM/BMP/TGA/PNG), eventos/input, FPS/tempo, câmera e viewport.
+- **Canvas 3D por software.** Rasterizador de triângulos com z-buffer, câmera
+  look-at, projeção perspectiva/ortográfica, luz Lambert e malhas prontas
+  (cubo, esfera, cilindro, plano, engrenagem), coexistindo com o 2D.
+- **GPU opcional (OpenGL ES 2.0 via EGL).** Caminho offscreen com
+  render-to-texture e fallback honesto para CPU quando EGL/GLES não existem.
+- **Backends de saída:** `null` (headless), `x11`, `win32` e `terminal`
+  (ANSI/ASCII), com seleção automática e fallback.
+- **Novo código de erro oficial** `NG-601` (`NG_ERR_GRAFICOS`).
+- **Versão unificada em 4.0** em CLI, REPL, `@info`, headers e documentação.
 
 ---
 
@@ -19,6 +54,8 @@ oi/
 │   ├── ng_value.h          # Sistema unificado de tipos e valores
 │   ├── ng_runtime.h        # Tabelas de símbolos e escopos
 │   ├── ng_interpreter.h    # Avaliador e runtime nativo
+│   ├── ng_bytecode.h       # VM de bytecode (opcodes e chunk)
+│   ├── ng_nexus.h          # API pública do motor gráfico Nexus Core
 │   ├── ng_error.h          # Códigos de erro NG-XXX
 │   ├── ng_module.h         # Resolução em NG-modulos/
 │   └── ng_n3cache.h        # Cache N3 e integridade
@@ -30,10 +67,14 @@ oi/
 │   ├── value.c
 │   ├── runtime.c
 │   ├── interpreter.c
+│   ├── ng_bytecode.c       # Compilador AST→bytecode + VM
+│   ├── ng_graphics_module.c# Módulo nativo @graphics (75 funções)
+│   ├── nexus/              # Nexus Core: render 2D/3D, GPU, imagem, backends
 │   ├── repl.c
 │   ├── ng_process.c
 │   ├── ng_dependency.c
 │   └── ng_interop.c
+├── docs/assets/            # Marca Nexus Core (PNG/JPEG)
 ├── NG-modulos/             # Módulos centrais da linguagem
 └── testes/                 # Bateria de programas .ng
     ├── 01_ola_mundo.ng
@@ -53,10 +94,12 @@ Para compilar o binário `ng`:
 make
 ```
 
-Ou diretamente com o compilador C:
+O `Makefile` usa **clang** por padrão (para sobrescrever: `make CC=gcc`) e inclui
+os fontes do motor em `src/nexus/`. Para compilar manualmente:
 
 ```bash
-clang -Wall -Wextra -std=c11 -O2 -Iinclude src/*.c -o bin/ng
+clang -Wall -Wextra -std=c11 -O2 -Iinclude \
+  $(find src -name '*.c') -o bin/ng -lm -lpthread -lz -ldl
 ```
 
 ---
@@ -71,18 +114,27 @@ clang -Wall -Wextra -std=c11 -O2 -Iinclude src/*.c -o bin/ng
 ./bin/ng versao
 ./bin/ng ajuda
 
+# Executar programas NG — sem precisar digitar "executar"
+./bin/ng testes/01_ola_mundo.ng
+./bin/ng testes/01_ola_mundo        # procura 'testes/01_ola_mundo.ng'
+./bin/ng exe testes/01_ola_mundo.ng # execução explícita (alias de 'executar')
+./bin/ng executar testes/01_ola_mundo.ng           # forma canônica
+./bin/ng executar testes/01_ola_mundo.ng --subinterpreter  # flags preservadas
+
 # Verificar sintaxe sem executar
 ./bin/ng verificar testes/01_ola_mundo.ng
 
-# Executar programas NG
-./bin/ng executar testes/01_ola_mundo.ng
-./bin/ng executar testes/03_g_y.ng
-./bin/ng executar testes/04_condicoes.ng
-./bin/ng executar testes/05_funcoes.ng
+# Instalar dependência (alias 'i' de 'independencia install')
+./bin/ng i meu-pacote
 
 # Executar bateria de testes completa
-make test
+make test        # testes principais + atalhos da CLI
+make test-all    # + loop, sqlite, json, print e CLI (testes/test_cli.sh)
 ```
+
+A CLI resolve os argumentos nesta ordem: **comandos e flags** (`versao`,
+`ajuda`, `executar`, `i`, …) → **arquivos NG** (`ng prog.ng` ou `ng prog`) →
+**REPL** (somente quando chamado sem argumentos).
 
 ### REPL interativo
 
@@ -111,7 +163,7 @@ cp bin/ng "$PREFIX/tmp/ng" && chmod +x "$PREFIX/tmp/ng"
 - Erros de léxico, sintaxe ou execução são exibidos sem encerrar o REPL.
 
 ```text
-NG v0.3.0-alpha
+NG v4.0
 REPL interativo. Digite 'sair' ou Ctrl+D para encerrar.
 > Nome = "Miguel"
 > Funcao Saudacao(N) [
@@ -125,7 +177,8 @@ Miguel
 ### Independência — gerenciador de dependências
 
 ```bash
-# Instalar por nome, URL Git ou URL comum
+# Instalar por nome, URL Git ou URL comum (alias direto: 'ng i')
+ng i meu-pacote
 ng independência install meu-pacote
 ng des i https://github.com/usuario/repositorio.git
 ng des i https://exemplo.com/pacote.ng
@@ -283,7 +336,86 @@ Nas compilações cruzadas o cliente HTTP libcurl é substituído pelo comando
 (`-DNG_NO_SQLITE`), pois o NDK não fornece libcurl/libsqlite3 para ARM. O build
 nativo no Termux (`make`) usa SQLite real e libcurl.
 
-## 5. Otimização radical da estrutura original
+## 5. NG-Graphics / Nexus Core (`@graphics`)
+
+Motor gráfico **nativo C11** integrado ao runtime NG via **Via 3** do Dynamic V,
+disponível ao programador através do módulo nativo **`Importar @graphics`** (NG-Graphics).
+
+<p align="center">
+  <img src="docs/assets/nexus-core.png" alt="Nexus Core — By grupo kaliax" width="220">
+</p>
+
+### O que foi implementado
+
+- **API NG com 75 funções nativas** (`Graphics.*`): janela/configuração, ciclo de
+  frames, primitivas (pixel, linha, retângulo, círculo, triângulo, texto), cores,
+  texturas/sprites, imagens, eventos/input, FPS/tempo, câmera/viewport e 3D.
+- **Renderizador 2D por CPU** (software renderer, blend src-over), fonte bitmap
+  embutida gerada por `tools/gerar_fonte.py`, texturas/sprites com escalonamento.
+- **Imagens**: leitura PPM/BMP/TGA/PNG e escrita PPM/BMP/TGA/PNG (PNG writer
+  próprio). JPEG não é lido pelo motor — converta para PNG antes de carregar.
+- **3D por software**: z-buffer, câmera look-at, projeção perspectiva/ortográfica,
+  luz Lambert, culling e malhas prontas (cubo, esfera, cilindro, plano, engrenagem).
+- **GPU opcional**: OpenGL ES 2.0 via EGL offscreen (`dlopen`), render-to-texture
+  + readback, com fallback automático para CPU.
+- **Backends**: `null` (headless, sempre presente), `x11` (Linux/Termux), `win32`
+  (Windows x64) e `terminal` (ANSI/ASCII); seleção automática, override por
+  `NG_NEXUS_BACKEND` e fallback headless.
+- **Erro oficial** novo: `NG-601` (`NG_ERR_GRAFICOS`).
+
+### Exemplo
+
+```ng
+Importar @graphics
+
+Graphics.Configurar(800, 600, "NG Game", "auto")
+Graphics.Abrir()
+
+Enquanto Graphics.Aberto() [
+    Graphics.Limpar("preto")
+    Graphics.Retangulo(100, 100, 200, 100, "azul")
+    Graphics.Circulo(400, 300, 50, "vermelho")
+    Graphics.Atualizar()
+]
+
+Graphics.Fechar()
+```
+
+### A marca Nexus Core dentro do motor
+
+A imagem oficial do Nexus Core (`docs/assets/nexus-core.png`, derivada de
+`202490_edit.jpg`) pode ser carregada como textura e desenhada pelo próprio
+motor. Como o carregador lê PNG (e não JPEG), a versão usada pelo engine é o PNG:
+
+```ng
+Importar @graphics
+
+Graphics.Configurar(640, 640, "Nexus Core", "auto")
+Graphics.Abrir()
+
+Logo = Graphics.TexturaCarregar("docs/assets/nexus-core.png")
+Print Graphics.TexturaDimensoes(Logo)   # largura/altura do logo
+
+Graphics.Limpar("preto")
+Graphics.Desenhar(Logo, 55, 43)
+Graphics.Atualizar()
+Graphics.SalvarFrame("nexus-frame.png")
+Graphics.Fechar()
+```
+
+### Comandos / testes
+
+```bash
+make test-graphics   # bash testes/test_graphics.sh (headless, backend null)
+make test-all        # suíte completa
+# headless:
+NG_NEXUS_BACKEND=null NG_NEXUS_MAX_QUADROS=60 ./bin/ng executar exemplos/graficos_basico.ng
+```
+
+Detalhes completos (arquitetura, API, dependências, limitações, fase de evolução):
+**[NG-GRAPHICS.md](NG-GRAPHICS.md)**.
+
+## 6. Otimização radical da estrutura original
 
 Nenhuma funcionalidade foi removida. As mudanças foram:
 

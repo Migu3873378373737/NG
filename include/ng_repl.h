@@ -1,7 +1,7 @@
 #ifndef NG_REPL_H
 #define NG_REPL_H
 
-#define NG_REPL_VERSION "v0.3.0-alpha"
+#define NG_REPL_VERSION "v4.0"
 
 /*
  * Inicia o REPL interativo da NG.

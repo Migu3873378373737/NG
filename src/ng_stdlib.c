@@ -181,7 +181,7 @@ static NGValue ng_sys_exit(NGInterpreter* interp, NGValue* args, size_t argc) {
 static void load_sys(NGInterpreter* interp) {
     NGTable* t = ng_table_new(8);
     ng_table_set(t, "Exit", ng_val_native_func("Exit", ng_sys_exit));
-    ng_table_set(t, "Version", ng_val_string("NG Language 0.3.0-alpha"));
+    ng_table_set(t, "Version", ng_val_string("NG Language 4.0"));
     ng_env_set(interp->globals, "Sys", ng_val_table(t));
 }
 

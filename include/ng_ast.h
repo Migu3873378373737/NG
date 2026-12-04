@@ -51,6 +51,12 @@ typedef struct NGAstNode {
         struct {
             char* name;
             struct NGAstNode* value;
+            /* Inline cache do destino de atribuicao (hot path). */
+            unsigned long hash;
+            unsigned int hash_ready;
+            void* cache_entry;
+            void* cache_interp;
+            unsigned long long cache_epoch;
         } assign_stmt;
         
         struct {
@@ -89,6 +95,12 @@ typedef struct NGAstNode {
         
         struct {
             char* name;
+            /* Inline cache de resolucao de variavel (hot path). */
+            unsigned long hash;
+            unsigned int hash_ready;
+            void* cache_entry;
+            void* cache_interp;
+            unsigned long long cache_epoch;
         } id_expr;
         
         struct {

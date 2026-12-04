@@ -45,15 +45,18 @@ static const char* const g_small_index_keys[10] = {
 void ng_table_retain(struct NGTable* table);
 void ng_table_release(struct NGTable* table);
 
-static inline bool ng_table_set(NGTable* restrict table, const char* key, NGValue value) {
+static inline bool ng_table_set_ex(NGTable* restrict table, const char* key, unsigned long prehash,
+                                   NGValue value, NGEntry** out_entry, bool* created) {
     if (!table || !key) return false;
     if (table->size == 0 || !table->buckets) return false;
-    unsigned long h = ng_hash_str(key) % table->size;
+    unsigned long h = prehash % table->size;
     NGEntry* entry = table->buckets[h];
     while (entry) {
         if (strcmp(entry->key, key) == 0) {
             ng_val_free(&entry->value);
             entry->value = value;
+            if (out_entry) *out_entry = entry;
+            if (created) *created = false;
             return true;
         }
         entry = entry->next;
@@ -69,7 +72,14 @@ static inline bool ng_table_set(NGTable* restrict table, const char* key, NGValu
     new_entry->next = table->buckets[h];
     table->buckets[h] = new_entry;
     table->count++;
+    if (out_entry) *out_entry = new_entry;
+    if (created) *created = true;
     return true;
+}
+
+static inline bool ng_table_set(NGTable* restrict table, const char* key, NGValue value) {
+    if (!table || !key) return false;
+    return ng_table_set_ex(table, key, ng_hash_str(key), value, NULL, NULL);
 }
 
 static inline bool ng_table_get(NGTable* restrict table, const char* key, NGValue* out_val) {
@@ -153,24 +163,50 @@ static inline bool ng_env_set(NGEnv* env, const char* key, NGValue value) {
     return ng_table_set(&env->table, key, value);
 }
 
-static inline void ng_env_assign(NGEnv* env, const char* key, NGValue value) {
+/* Igual a ng_env_set, mas informa se a variavel foi criada (estrutura mudou)
+   e devolve o NGEntry resultante (para o inline cache). */
+static inline bool ng_env_set_ex(NGEnv* env, const char* key, NGValue value,
+                                 NGEntry** out_entry, bool* created) {
+    if (!env) return false;
+    return ng_table_set_ex(&env->table, key, ng_hash_str(key), value, out_entry, created);
+}
+
+/* Procura um NGEntry na cadeia de escopos usando hash ja calculado.
+   Usado pelos inline caches do interpretador. */
+static inline NGEntry* ng_env_find_hashed(NGEnv* env, const char* key, unsigned long prehash) {
+    for (NGEnv* scope = env; scope; scope = scope->parent) {
+        if (scope->table.size == 0 || !scope->table.buckets) continue;
+        unsigned long h = prehash % scope->table.size;
+        for (NGEntry* entry = scope->table.buckets[h]; entry; entry = entry->next) {
+            if (entry->key == key || strcmp(entry->key, key) == 0) return entry;
+        }
+    }
+    return NULL;
+}
+
+/* Retorna true se a variavel foi CRIADA (estrutura mudou). */
+static inline bool ng_env_assign(NGEnv* env, const char* key, NGValue value) {
     if (!env || !key) {
         ng_val_free(&value);
-        return;
+        return false;
     }
     /* Uma unica passagem pela cadeia de escopos: no acerto substitui direto,
        evitando duplo hash/strcmp de ng_env_has + ng_env_set. */
+    unsigned long prehash = ng_hash_str(key);
     for (NGEnv* scope = env; scope; scope = scope->parent) {
-        unsigned long h = ng_hash_str(key) % scope->table.size;
+        if (scope->table.size == 0 || !scope->table.buckets) continue;
+        unsigned long h = prehash % scope->table.size;
         for (NGEntry* entry = scope->table.buckets[h]; entry; entry = entry->next) {
             if (strcmp(entry->key, key) == 0) {
                 ng_val_free(&entry->value);
                 entry->value = value;
-                return;
+                return false;
             }
         }
     }
-    ng_table_set(&env->table, key, value);
+    bool created = false;
+    ng_table_set_ex(&env->table, key, prehash, value, NULL, &created);
+    return created;
 }
 
 static inline bool ng_env_get(NGEnv* env, const char* key, NGValue* out_val) {
