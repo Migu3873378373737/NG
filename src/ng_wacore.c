@@ -2173,8 +2173,8 @@ static void on_group_result(NGTable *n) {
             if (dup) continue;
             char mb[160], lb[160];
             mb[0] = lb[0] = 0;
-            if (C.jid && *C.jid) base_jid(C.jid, mb, sizeof mb);
-            if (C.lid && *C.lid) base_jid(C.lid, lb, sizeof lb);
+            if (C.jid[0]) base_jid(C.jid, mb, sizeof mb);
+            if (C.lid[0]) base_jid(C.lid, lb, sizeof lb);
             if ((mb[0] && !strcmp(bj, mb)) || (lb[0] && !strcmp(bj, lb))) continue;
             snprintf(o->targets[o->ntargets++], sizeof o->targets[0], "%s", bj);
         }
@@ -2255,8 +2255,8 @@ static void on_usync_result(NGTable *n) {
                         char db[160], mb[160], lb[160];
                         base_jid(devj, db, sizeof db);
                         mb[0] = lb[0] = 0;
-                        if (C.jid && *C.jid) base_jid(C.jid, mb, sizeof mb);
-                        if (C.lid && *C.lid) base_jid(C.lid, lb, sizeof lb);
+                        if (C.jid[0]) base_jid(C.jid, mb, sizeof mb);
+                        if (C.lid[0]) base_jid(C.lid, lb, sizeof lb);
                         if ((mb[0] && !strcmp(db, mb)) || (lb[0] && !strcmp(db, lb))) continue;
                     }
                     snprintf(o->targets[nt], sizeof o->targets[nt], "%s", devj);
