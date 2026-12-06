@@ -1,0 +1,5252 @@
+# =====================================================================
+# editor.ng — Editor de Cenas 3D (RECONSTRUCAO MODERNA)
+# ---------------------------------------------------------------------
+# Motor: NG + Nexus Core (NG-Graphics). Este arquivo implementa a LOGICA
+# e a INTERFACE do editor 3D (viewport, outliner, inspector, criacao,
+# toolbar, iluminacao, sombras, gizmos, cursor, navegacao).
+# O motor NG permanece como base de renderizacao (renderer/CPU/software).
+#
+# Execucao:  ng executar editor.ng
+# =====================================================================
+Importar @graphics
+Importar @env
+Importar @json
+Importar @math
+Importar @fs
+
+# ------------------------------ Estado ------------------------------
+Cena = []
+MeshCuboId = 0
+MeshEsferaId = 0
+GridMalhaId = 0
+ChaoId = 0
+MeshLuzId = 0
+MeshLuzPontoId = 0
+MeshLuzSolId = 0
+MeshLuzSpotId = 0
+
+CamX = 0
+CamY = 3
+CamZ = 6
+AlvoX = 0
+AlvoY = 0
+AlvoZ = 0
+AnguloX = 25
+AnguloY = 45
+Distancia = 8
+Fov = 60
+TanHalfFov = 0.5773502691896258
+Perto = 0.1
+Longe = 1000
+Orto = false
+
+FisicaAtiva = false
+Gravidade = 0 - 9.81
+Restituicao = 0.3
+SombraAtiva = true
+SombraResolucao = 512
+SolCor = "#ffffff"
+SolInt = 2.5
+AmbCor = "#404040"
+AmbInt = 0.6
+SolDirX = 0 - 0.4
+SolDirY = 0 - 1.0
+SolDirZ = 0 - 0.3
+
+Selecionado = 0 - 1
+ModoTransform = "G"
+Arrastando = false
+ArrasteObjeto = false
+ModoEdicao = false
+ModoEditSub = "vertice"
+MenuAberto = false
+MenuSel = 0
+BotaoEsqAnt = false
+MouseXAnt = 0
+MouseYAnt = 0
+CursorX = 0
+CursorY = 0
+CursorZ = 0
+ArrasteOrigX = 0
+ArrasteOrigY = 0
+ArrasteOrigZ = 0
+ArrasteOrigRX = 0
+ArrasteOrigRY = 0
+ArrasteOrigRZ = 0
+ArrasteOrigSX = 1
+ArrasteOrigSY = 1
+ArrasteOrigSZ = 1
+ModalTipo = ""
+ModalMX = 0
+ModalMY = 0
+ModalHX = 0
+ModalHZ = 0
+ModalDist = 1
+ModalOrig = JSON.Parse("{}")
+AlcaAtiva = ""
+AlcaK = 0
+AlcaLg = 1
+AlcaT0 = 0
+AlcaAcc = 0
+AlcaOrig = JSON.Parse("{}")
+AlcaV = JSON.Parse("{}")
+HitChao = JSON.Parse("{}")
+TeclasAnt = JSON.Parse("{}")
+TeclasUsadas = ["esc", "s", "o", "n", "a", "baixo", "cima", "esq", "dir", "pgup", "pgdn", "home", "end", "q", "e", "x", "backspace", "d", "g", "r", "k", "enter", "1", "2", "3", "4", "5", "6", "7", "8", "m", "tab", "i", "c", "[", "]", ";", "'", "p", "z", ".", "f", "+", "-", "b", "x", "c", "n", "espaco", "k", "j", "l", "v"]
+EsperandoK = false
+KSel = 0
+BotaoDir = false
+BotaoDirAnt = false
+ClickUsado = false
+PressSel = false
+PressDir = false
+PressCor = false
+CtxAberto = false
+CtxMod = false
+CtxX = 0
+CtxY = 0
+Clipboard = ""
+HistDesfazer = []
+HistRefazer = []
+AvisoTxt = ""
+AvisoFrames = 0
+TempoAtual = 0.0
+AnimacaoTocando = false
+AnimacaoLoop = true
+DuracaoAnimacao = 5.0
+FPS_Animacao = 30
+TempoFrameAnt = 0.0
+TLArrastando = false
+TLH = 96
+AltUI = 0
+ArquivoCena = "cena.json"
+PainelW = 220
+BtnW = 200
+InspW = 190
+PassoBotao = 26
+
+# ------------------------- Utilitarios numericos ---------------------
+Função AbsNum(X) [
+    Se X < 0 [ Y = 0 - X ] Senao [ Y = X ]
+]
+
+# Tecla pressionada neste quadro (borda de subida), sem repetir enquanto segura.
+Função Pressionou(Nome) [
+    Agora = Graphics.TeclaPressionada(Nome)
+    Ant = TeclasAnt[Nome]
+    Se Agora [
+        Se Ant == true [ Y = false ] Senao [ Y = true ]
+    ] Senao [
+        Y = false
+    ]
+]
+
+Função AtualizarTeclasAnt() [
+    I = 0
+    Enquanto I < TeclasUsadas.length [
+        K = TeclasUsadas[I]
+        JSON.Definir(TeclasAnt, K, Graphics.TeclaPressionada(K))
+        I = I + 1
+    ]
+]
+
+Função NgSin(Graus) [
+    R = Graus * Math.PI / 180
+    Enquanto R > Math.PI [ R = R - 2 * Math.PI ]
+    Enquanto R < 0 - Math.PI [ R = R + 2 * Math.PI ]
+    Termo = R
+    Soma = R
+    N = 1
+    Enquanto N < 9 [
+        Termo = 0 - Termo * R * R / ((2 * N) * (2 * N + 1))
+        Soma = Soma + Termo
+        N = N + 1
+    ]
+    Y = Soma
+]
+
+Função NgCos(Graus) [
+    Y = NgSin(Graus + 90)
+]
+
+Função Adicionar(Lista, Item) [
+    N = Lista.length
+    JSON.Definir(Lista, JSON.Stringify(N), Item)
+    JSON.Definir(Lista, "length", N + 1)
+    Y = Lista
+]
+
+Função NovoObjeto(Tipo, X, Yy, Z, Malha) [
+    No_o = JSON.Parse("{}")
+    No_o.tipo = Tipo
+    No_o.x = X
+    No_o.y = Yy
+    No_o.z = Z
+    No_o.rx = 0
+    No_o.ry = 0
+    No_o.rz = 0
+    No_o.escala = 1.0
+    No_o.sx = 1.0
+    No_o.sy = 1.0
+    No_o.sz = 1.0
+    No_o.malha_id = Malha
+    No_o.cortes = 0
+    No_o.keyframes = []
+    No_o.vx = 0
+    No_o.vy = 0
+    No_o.vz = 0
+    Y = No_o
+]
+
+# ------------------------------ Camera -------------------------------
+Função AtualizarCamera() [
+    RaioXZ = Distancia * NgCos(AnguloX)
+    CamX = AlvoX + RaioXZ * NgSin(AnguloY)
+    CamY = AlvoY + Distancia * NgSin(AnguloX)
+    CamZ = AlvoZ + RaioXZ * NgCos(AnguloY)
+    Graphics.Camera3D(CamX, CamY, CamZ, AlvoX, AlvoY, AlvoZ)
+    Se Orto [
+        D2 = Distancia
+        Graphics.ProjecaoOrto3D(0 - D2, D2, 0 - D2, D2, Perto, Longe)
+    ] Senao [
+        Graphics.Projecao3D(Fov, 0, Perto, Longe)
+    ]
+]
+
+Função CameraForward() [
+    RaioXZ = Distancia * NgCos(AnguloX)
+    Cx = AlvoX + RaioXZ * NgSin(AnguloY)
+    Cy = AlvoY + Distancia * NgSin(AnguloX)
+    Cz = AlvoZ + RaioXZ * NgCos(AnguloY)
+    Fx = AlvoX - Cx
+    Fy = AlvoY - Cy
+    Fz = AlvoZ - Cz
+    Flen = Math.Sqrt(Fx * Fx + Fy * Fy + Fz * Fz)
+    Fx = Fx / Flen
+    Fy = Fy / Flen
+    Fz = Fz / Flen
+    R = JSON.Parse("{}")
+    R.ox = Cx
+    R.oy = Cy
+    R.oz = Cz
+    R.fx = Fx
+    R.fy = Fy
+    R.fz = Fz
+    Y = R
+]
+
+# ------------------------- Screen -> Mundo ---------------------------
+Função ProjetarMouseNoChao(MX, MY, Larg, Alt, Cam) [
+    NdcX = (2 * MX / Larg) - 1
+    NdcY = 1 - (2 * MY / Alt)
+    Aspecto = Larg / Alt
+    Fx = Cam.fx
+    Fy = Cam.fy
+    Fz = Cam.fz
+    Rx = 0 - Fz
+    Ry = 0
+    Rz = Fx
+    Rlen = Math.Sqrt(Rx * Rx + Rz * Rz)
+    Se Rlen < 0.000001 [
+        Rx = 1
+        Rz = 0
+        Rlen = 1
+    ]
+    Rx = Rx / Rlen
+    Rz = Rz / Rlen
+    Ux = Ry * Fz - Rz * Fy
+    Uy = Rz * Fx - Rx * Fz
+    Uz = Rx * Fy - Ry * Fx
+    Dx = Fx + Rx * NdcX * TanHalfFov * Aspecto + Ux * NdcY * TanHalfFov
+    Dy = Fy + Ry * NdcX * TanHalfFov * Aspecto + Uy * NdcY * TanHalfFov
+    Dz = Fz + Rz * NdcX * TanHalfFov * Aspecto + Uz * NdcY * TanHalfFov
+    Dlen = Math.Sqrt(Dx * Dx + Dy * Dy + Dz * Dz)
+    Dx = Dx / Dlen
+    Dy = Dy / Dlen
+    Dz = Dz / Dlen
+    Res = JSON.Parse("{}")
+    Res.ok = false
+    Res.x = 0
+    Res.z = 0
+    Se AbsNum(Dy) > 0.000001 [
+        T = 0 - Cam.oy / Dy
+        Se T > 0 [
+            Res.ok = true
+            Res.x = Cam.ox + T * Dx
+            Res.z = Cam.oz + T * Dz
+        ]
+    ]
+    Y = Res
+]
+
+Função SelecionarNoPonto(Px, Pz) [
+    Melhor = 0 - 1
+    MelhorDist = 999999999
+    I = 0
+    Enquanto I < Cena.length [
+        O = Cena[I]
+        Dx = O.x - Px
+        Dz = O.z - Pz
+        D = Math.Sqrt(Dx * Dx + Dz * Dz)
+        Se D < MelhorDist [
+            MelhorDist = D
+            Melhor = I
+        ]
+        I = I + 1
+    ]
+    Se Melhor >= 0 [
+        O = Cena[Melhor]
+        Raio = O.sx
+        Se O.sz > Raio [ Raio = O.sz ]
+        Se MelhorDist <= (Raio + 0.75) [
+            Y = Melhor
+        ] Senao [
+            Y = 0 - 1
+        ]
+    ] Senao [
+        Y = 0 - 1
+    ]
+]
+
+Função CriarGridMalha(N, Step) [
+    V = []
+    Idx = []
+    W = 0.02
+    Yl = 0.001
+    E = N * Step
+    Z = 0 - N
+    Enquanto Z <= N [
+        Zc = Z * Step
+        Bv = V.length / 3
+        Adicionar(V, 0 - E)
+        Adicionar(V, Yl)
+        Adicionar(V, Zc - W)
+        Adicionar(V,     E)
+        Adicionar(V, Yl)
+        Adicionar(V, Zc - W)
+        Adicionar(V,     E)
+        Adicionar(V, Yl)
+        Adicionar(V, Zc + W)
+        Adicionar(V, 0 - E)
+        Adicionar(V, Yl)
+        Adicionar(V, Zc + W)
+        Adicionar(Idx, Bv + 0)
+        Adicionar(Idx, Bv + 2)
+        Adicionar(Idx, Bv + 1)
+        Adicionar(Idx, Bv + 0)
+        Adicionar(Idx, Bv + 3)
+        Adicionar(Idx, Bv + 2)
+        Z = Z + 1
+    ]
+    X = 0 - N
+    Enquanto X <= N [
+        Xc = X * Step
+        Bv = V.length / 3
+        Adicionar(V, Xc - W)
+        Adicionar(V, Yl)
+        Adicionar(V, 0 - E)
+        Adicionar(V, Xc - W)
+        Adicionar(V, Yl)
+        Adicionar(V,     E)
+        Adicionar(V, Xc + W)
+        Adicionar(V, Yl)
+        Adicionar(V,     E)
+        Adicionar(V, Xc + W)
+        Adicionar(V, Yl)
+        Adicionar(V, 0 - E)
+        Adicionar(Idx, Bv + 0)
+        Adicionar(Idx, Bv + 1)
+        Adicionar(Idx, Bv + 2)
+        Adicionar(Idx, Bv + 0)
+        Adicionar(Idx, Bv + 2)
+        Adicionar(Idx, Bv + 3)
+        X = X + 1
+    ]
+    Y = Graphics.MalhaCriar(V, Idx, "#888888")
+]
+
+# --------------------------- Salvar/Carregar -------------------------
+Função SalvarCena() [
+    Limpa = []
+    I = 0
+    Enquanto I < Cena.length [
+        O = Cena[I]
+        L = JSON.Parse("{}")
+        L.tipo = O.tipo
+        L.x = O.x
+        L.y = O.y
+        L.z = O.z
+        L.rx = O.rx
+        L.ry = O.ry
+        L.rz = O.rz
+        L.escala = O.escala
+        L.sx = O.sx
+        L.sy = O.sy
+        L.sz = O.sz
+        Se O.keyframes != null [
+            L.keyframes = O.keyframes
+        ]
+        Se O.tipo == "cubo" [
+            L.cortes = O.cortes
+        ]
+        Se O.em != null [
+            L.em = O.em
+        ]
+        Se O.tipo == "luz" [
+            L.luz_tipo = O.luz_tipo
+            L.intensidade = O.intensidade
+            L.cor = O.cor
+            L.raio = O.raio
+            L.abertura = O.abertura
+        ]
+        Adicionar(Limpa, L)
+        I = I + 1
+    ]
+    JSON.Gravar(ArquivoCena, Limpa)
+    Print "Cena salva em " + ArquivoCena
+]
+
+Função CarregarCena() [
+    Se FS.Exists(ArquivoCena) [
+        Dados = JSON.Ler(ArquivoCena)
+        Se Dados == null [ Dados = [] ]
+        NovaCena = []
+        I = 0
+        Enquanto I < Dados.length [
+            D = Dados[I]
+            Se D.tipo == "luz" [
+                O = NovaLuz(D.luz_tipo)
+                O.x = D.x
+                O.y = D.y
+                O.z = D.z
+                Se D.rx == null [ O.rx = 0 ] Senao [ O.rx = D.rx ]
+                Se D.ry == null [ O.ry = 0 ] Senao [ O.ry = D.ry ]
+                Se D.rz == null [ O.rz = 0 ] Senao [ O.rz = D.rz ]
+                Se D.escala == null [ O.escala = 1.0 ] Senao [ O.escala = D.escala ]
+                Se D.sx == null [ O.sx = 1.0 ] Senao [ O.sx = D.sx ]
+                Se D.sy == null [ O.sy = 1.0 ] Senao [ O.sy = D.sy ]
+                Se D.sz == null [ O.sz = 1.0 ] Senao [ O.sz = D.sz ]
+                Se D.intensidade != null [ O.intensidade = D.intensidade ]
+                Se D.cor != null [ O.cor = D.cor ]
+                Se D.raio != null [ O.raio = D.raio ]
+                Se O.raio == null [ O.raio = 8.0 ]
+                Se D.abertura != null [ O.abertura = D.abertura ]
+                Se O.abertura == null [ O.abertura = 45.0 ]
+            ] Senao [
+                Se D.tipo == "esfera" [
+                    O = NovoObjeto("esfera", D.x, D.y, D.z, MeshEsferaId)
+                ] Senao [
+                    Se D.tipo == "cilindro" [
+                        O = NovoObjeto("cilindro", D.x, D.y, D.z, MeshCilindroId)
+                    ] Senao [
+                        Se D.tipo == "plano" [
+                            O = NovoObjeto("plano", D.x, D.y, D.z, MeshPlanoId)
+                        ] Senao [
+                            Se D.tipo == "retangulo" [
+                                O = NovoObjeto("retangulo", D.x, D.y, D.z, MeshRetanguloId)
+                            ] Senao [
+                                O = NovoObjeto("cubo", D.x, D.y, D.z, MeshCuboId)
+                            ]
+                        ]
+                    ]
+                ]
+                O.rx = D.rx
+                O.ry = D.ry
+                O.rz = D.rz
+                Se D.escala == null [ O.escala = 1.0 ] Senao [ O.escala = D.escala ]
+                Se D.sx == null [ O.sx = 1.0 ] Senao [ O.sx = D.sx ]
+                Se D.sy == null [ O.sy = 1.0 ] Senao [ O.sy = D.sy ]
+                Se D.sz == null [ O.sz = 1.0 ] Senao [ O.sz = D.sz ]
+            ]
+            Se D.keyframes != null [
+                O.keyframes = D.keyframes
+            ] Senao [
+                O.keyframes = []
+            ]
+            Se O.tipo == "cubo" [
+                Se D.cortes != null [ O.cortes = D.cortes ]
+                Se O.cortes > 0 [ O.malha_id = CriarCaixaMalha(O.cortes) ]
+            ]
+            Se D.em != null [
+                O.em = D.em
+                O.em_malha = 0
+                EmReconstruir(O)
+            ]
+            Adicionar(NovaCena, O)
+            I = I + 1
+        ]
+        EmLiberarCena()
+        Cena = NovaCena
+        EmUltimoSel = 0 - 2
+        Selecionado = 0 - 1
+        ArrasteObjeto = false
+        Print "Cena carregada de " + ArquivoCena
+    ] Senao [
+        Print "Arquivo nao encontrado: " + ArquivoCena
+    ]
+]
+
+# ======================= Sistema de lampadas / mundo ======================
+
+Função NovaLuz(TipoLuz) [
+    Nl_o = JSON.Parse("{}")
+    Nl_o.tipo = "luz"
+    Nl_o.luz_tipo = TipoLuz
+    Nl_o.x = 0
+    Nl_o.y = 2.0
+    Nl_o.z = 0
+    Nl_o.rx = 0
+    Nl_o.ry = 0
+    Nl_o.rz = 0
+    Nl_o.escala = 0.2
+    Nl_o.sx = 0.2
+    Nl_o.sy = 0.2
+    Nl_o.sz = 0.2
+    Se TipoLuz == "ponto" [
+        Nl_o.malha_id = MeshLuzPontoId
+    ] Senao [
+        Se TipoLuz == "sol" [
+            Nl_o.malha_id = MeshLuzSolId
+        ] Senao [
+            Se TipoLuz == "spot" [
+                Nl_o.malha_id = MeshLuzSpotId
+            ] Senao [
+                Nl_o.malha_id = MeshLuzId
+            ]
+        ]
+    ]
+    Nl_o.intensidade = 1.0
+    Nl_o.cor = "#ffffff"
+    Nl_o.raio = 8.0
+    Nl_o.abertura = 45.0
+    Nl_o.vx = 0
+    Nl_o.vy = 0
+    Nl_o.vz = 0
+    Y = Nl_o
+]
+
+Função AdicionarLuz(TipoLuz) [
+    N = NovaLuz(TipoLuz)
+    N.x = Cena.length * 0.6
+    Adicionar(Cena, N)
+    Selecionado = Cena.length - 1
+    Print "Adicionada luz " + TipoLuz
+]
+
+# WorldEnvironment + Directional Light (Sol) + luzes locais.
+Função SincronizarMundo() [
+    Graphics.LuzSol3D(SolDirX, SolDirY, SolDirZ, SolCor, SolInt)
+    Graphics.Ambiente3D(AmbCor, AmbInt)
+]
+
+Função SincronizarLuzes() [
+    Graphics.LuzesLimpar3D()
+    AchouSol = false
+    I = 0
+    Enquanto I < Cena.length [
+        O = Cena[I]
+        Se O.tipo == "luz" [
+            Len = Math.Sqrt(O.x * O.x + O.y * O.y + O.z * O.z)
+            Se O.luz_tipo == "sol" [
+                Se Len < 0.0001 [ Len = 1.0 ]
+                Graphics.LuzSol3D((0 - O.x) / Len, (0 - O.y) / Len, (0 - O.z) / Len, O.cor, O.intensidade)
+                AchouSol = true
+            ] Senao [
+                Se O.luz_tipo == "ponto" [
+                    Graphics.LuzPonto3D(O.x, O.y, O.z, O.cor, O.intensidade, O.raio)
+                ] Senao [
+                    Se Len < 0.0001 [
+                        Graphics.LuzSpot3D(O.x, O.y, O.z, 0, 0 - 1, 0, O.cor, O.intensidade, O.raio, O.abertura)
+                    ] Senao [
+                        Graphics.LuzSpot3D(O.x, O.y, O.z, (0 - O.x) / Len, (0 - O.y) / Len, (0 - O.z) / Len, O.cor, O.intensidade, O.raio, O.abertura)
+                    ]
+                ]
+            ]
+        ]
+        I = I + 1
+    ]
+    Se AchouSol == false [
+        Graphics.LuzSol3D(SolDirX, SolDirY, SolDirZ, SolCor, SolInt)
+    ]
+]
+
+Função AjustarLuz(Campo, Delta) [
+    Se Selecionado >= 0 [
+        O = Cena[Selecionado]
+        Se O.tipo == "luz" [
+            Se Campo == "int" [
+                O.intensidade = O.intensidade + Delta
+                Se O.intensidade < 0.0 [ O.intensidade = 0.0 ]
+            ]
+            Se Campo == "raio" [
+                O.raio = O.raio + Delta
+                Se O.raio < 0.5 [ O.raio = 0.5 ]
+            ]
+            Se Campo == "abre" [
+                O.abertura = O.abertura + Delta
+                Se O.abertura < 1.0 [ O.abertura = 1.0 ]
+                Se O.abertura > 179.0 [ O.abertura = 179.0 ]
+            ]
+        ]
+    ]
+]
+
+# ======================= Transformacoes (Gizmo + modal) ========================
+# Modal (G/R/S): o objeto segue o mouse. Enter ou clique confirma, Esc cancela.
+# Alcas: setas (mover), aneis (girar) e hastes com cubo (escalar) sobre o objeto.
+
+Função EixoK(K) [
+    E = JSON.Parse("{}")
+    E.x = 0
+    E.y = 0
+    E.z = 0
+    Se K == 0 [ E.x = 1 ]
+    Se K == 1 [ E.y = 1 ]
+    Se K == 2 [ E.z = 1 ]
+    Y = E
+]
+
+Função CorEixo(K) [
+    Y = "#ff5555"
+    Se K == 1 [ Y = "#55ff55" ]
+    Se K == 2 [ Y = "#5599ff" ]
+]
+
+Função RotuloEixo(K) [
+    Y = "X"
+    Se K == 1 [ Y = "Y" ]
+    Se K == 2 [ Y = "Z" ]
+]
+
+Função VetUnit(Xv, Yv, Zv) [
+    L = Math.Sqrt(Xv * Xv + Yv * Yv + Zv * Zv)
+    V = JSON.Parse("{}")
+    V.x = 0
+    V.y = 0
+    V.z = 0
+    Se L > 0.000001 [
+        V.x = Xv / L
+        V.y = Yv / L
+        V.z = Zv / L
+    ]
+    Y = V
+]
+
+# Base da camera: direita (r) e cima (u) no plano, mesma convencao do ProjetarMouseNoChao.
+Função BaseCamera(Cam) [
+    Rx = 0 - Cam.fz
+    Rz = Cam.fx
+    Rl = Math.Sqrt(Rx * Rx + Rz * Rz)
+    Se Rl < 0.000001 [
+        Rx = 1
+        Rz = 0
+        Rl = 1
+    ]
+    Rx = Rx / Rl
+    Rz = Rz / Rl
+    B = JSON.Parse("{}")
+    B.rx = Rx
+    B.rz = Rz
+    B.ux = 0 - Rz * Cam.fy
+    B.uy = Rz * Cam.fx - Rx * Cam.fz
+    B.uz = Rx * Cam.fy
+    Y = B
+]
+
+# Projeta um ponto do mundo para pixels da tela (ok=false se estiver atras da camera).
+Função TelaDe(Px, Py, Pz, Cam, Larg, Alt) [
+    Bc = BaseCamera(Cam)
+    Ddx = Px - Cam.ox
+    Ddy = Py - Cam.oy
+    Ddz = Pz - Cam.oz
+    Zc = Ddx * Cam.fx + Ddy * Cam.fy + Ddz * Cam.fz
+    Xc = Ddx * Bc.rx + Ddz * Bc.rz
+    Yc = Ddx * Bc.ux + Ddy * Bc.uy + Ddz * Bc.uz
+    Res = JSON.Parse("{}")
+    Res.ok = false
+    Res.x = 0
+    Res.y = 0
+    Res.z = Zc
+    Se Zc > Perto [
+        Asp = Larg / Alt
+        Nx = Xc / (Zc * TanHalfFov * Asp)
+        Ny = Yc / (Zc * TanHalfFov)
+        Res.ok = true
+        Res.x = (Nx + 1) * 0.5 * Larg
+        Res.y = (1 - Ny) * 0.5 * Alt
+    ]
+    Y = Res
+]
+
+# Raio (origem + direcao unitaria) que passa pelo pixel do mouse.
+Função RaioMouse(MX, MY, Larg, Alt, Cam) [
+    Bc = BaseCamera(Cam)
+    Nx = 2 * MX / Larg - 1
+    Ny = 1 - 2 * MY / Alt
+    Asp = Larg / Alt
+    Dx = Cam.fx + Bc.rx * Nx * TanHalfFov * Asp + Bc.ux * Ny * TanHalfFov
+    Dy = Cam.fy + Bc.uy * Ny * TanHalfFov
+    Dz = Cam.fz + Bc.rz * Nx * TanHalfFov * Asp + Bc.uz * Ny * TanHalfFov
+    Dl = Math.Sqrt(Dx * Dx + Dy * Dy + Dz * Dz)
+    Rr = JSON.Parse("{}")
+    Rr.ox = Cam.ox
+    Rr.oy = Cam.oy
+    Rr.oz = Cam.oz
+    Rr.dx = Dx / Dl
+    Rr.dy = Dy / Dl
+    Rr.dz = Dz / Dl
+    Y = Rr
+]
+
+# Parametro t do ponto mais proximo entre o raio do mouse e o eixo K passando por P.
+Função ParamEixo(Rr, Px, Py, Pz, K) [
+    E = EixoK(K)
+    Wx = Rr.ox - Px
+    Wy = Rr.oy - Py
+    Wz = Rr.oz - Pz
+    Bq = Rr.dx * E.x + Rr.dy * E.y + Rr.dz * E.z
+    Dd = Rr.dx * Wx + Rr.dy * Wy + Rr.dz * Wz
+    Ee = E.x * Wx + E.y * Wy + E.z * Wz
+    Den = 1 - Bq * Bq
+    Se Den < 0.000001 [
+        Y = 0
+    ] Senao [
+        Y = (Ee - Bq * Dd) / Den
+    ]
+]
+
+# Ponto onde o raio do mouse corta o plano que passa por P com normal K.
+Função HitPlanoEixo(Rr, Px, Py, Pz, K) [
+    E = EixoK(K)
+    Den = Rr.dx * E.x + Rr.dy * E.y + Rr.dz * E.z
+    Hh = JSON.Parse("{}")
+    Hh.ok = false
+    Hh.x = Px
+    Hh.y = Py
+    Hh.z = Pz
+    Se AbsNum(Den) > 0.000001 [
+        Tt = ((Px - Rr.ox) * E.x + (Py - Rr.oy) * E.y + (Pz - Rr.oz) * E.z) / Den
+        Hh.ok = true
+        Hh.x = Rr.ox + Tt * Rr.dx
+        Hh.y = Rr.oy + Tt * Rr.dy
+        Hh.z = Rr.oz + Tt * Rr.dz
+    ]
+    Y = Hh
+]
+
+Função TamanhoGizmo() [
+    L = Distancia * 0.12
+    Se L < 0.6 [ L = 0.6 ]
+    Y = L
+]
+
+# Ponto do anel K (plano perpendicular ao eixo K) no angulo Ang (graus).
+Função PontoAnel(Px, Py, Pz, K, Lg, Ang) [
+    Cc = NgCos(Ang) * Lg
+    Ss = NgSin(Ang) * Lg
+    Pt = JSON.Parse("{}")
+    Pt.x = Px
+    Pt.y = Py
+    Pt.z = Pz
+    Se K == 0 [
+        Pt.y = Py + Cc
+        Pt.z = Pz + Ss
+    ]
+    Se K == 1 [
+        Pt.x = Px + Cc
+        Pt.z = Pz + Ss
+    ]
+    Se K == 2 [
+        Pt.x = Px + Cc
+        Pt.y = Py + Ss
+    ]
+    Y = Pt
+]
+
+Função DistSeg(Px, Py, Ax, Ay, Bx, By) [
+    Vx = Bx - Ax
+    Vy = By - Ay
+    Wx = Px - Ax
+    Wy = Py - Ay
+    L2 = Vx * Vx + Vy * Vy
+    Tq = 0
+    Se L2 > 0.000001 [
+        Tq = (Wx * Vx + Wy * Vy) / L2
+        Se Tq < 0 [ Tq = 0 ]
+        Se Tq > 1 [ Tq = 1 ]
+    ]
+    Ex = Ax + Tq * Vx - Px
+    Ey = Ay + Tq * Vy - Py
+    Y = Math.Sqrt(Ex * Ex + Ey * Ey)
+]
+
+# Distancia (pixels) do mouse a alca K da ferramenta atual.
+Função DistAlcaK(O, K, Lg, MX, MY, Larg, Alt, Cam) [
+    Melhor = 9999
+    Se ModoTransform == "R" [
+        Ii = 0
+        Enquanto Ii < 36 [
+            Pa = PontoAnel(O.x, O.y, O.z, K, Lg, Ii * 10)
+            Pb = PontoAnel(O.x, O.y, O.z, K, Lg, (Ii + 1) * 10)
+            Sa = TelaDe(Pa.x, Pa.y, Pa.z, Cam, Larg, Alt)
+            Sb = TelaDe(Pb.x, Pb.y, Pb.z, Cam, Larg, Alt)
+            Se Sa.ok [
+                Se Sb.ok [
+                    Dd = DistSeg(MX, MY, Sa.x, Sa.y, Sb.x, Sb.y)
+                    Se Dd < Melhor [ Melhor = Dd ]
+                ]
+            ]
+            Ii = Ii + 1
+        ]
+    ] Senao [
+        E = EixoK(K)
+        S0 = TelaDe(O.x, O.y, O.z, Cam, Larg, Alt)
+        S1 = TelaDe(O.x + E.x * Lg, O.y + E.y * Lg, O.z + E.z * Lg, Cam, Larg, Alt)
+        Se S0.ok [
+            Se S1.ok [
+                Melhor = DistSeg(MX, MY, S0.x, S0.y, S1.x, S1.y)
+            ]
+        ]
+    ]
+    Y = Melhor
+]
+
+# Indice da alca sob o mouse (0=X, 1=Y, 2=Z) ou -1.
+Função AlcaSobCursor(MX, MY, Larg, Alt, Cam) [
+    Res = 0 - 1
+    Se Selecionado >= 0 [
+        O = Cena[Selecionado]
+        Lg = TamanhoGizmo()
+        MelhorD = 9
+        K = 0
+        Enquanto K < 3 [
+            Dd = DistAlcaK(O, K, Lg, MX, MY, Larg, Alt, Cam)
+            Se Dd < MelhorD [
+                MelhorD = Dd
+                Res = K
+            ]
+            K = K + 1
+        ]
+    ]
+    Y = Res
+]
+
+Função GuardarOrig(O) [
+    Og = JSON.Parse("{}")
+    Og.x = O.x
+    Og.y = O.y
+    Og.z = O.z
+    Og.rx = O.rx
+    Og.ry = O.ry
+    Og.rz = O.rz
+    Og.sx = O.sx
+    Og.sy = O.sy
+    Og.sz = O.sz
+    Y = Og
+]
+
+Função RestaurarOrig(O, Og) [
+    O.x = Og.x
+    O.y = Og.y
+    O.z = Og.z
+    O.rx = Og.rx
+    O.ry = Og.ry
+    O.rz = Og.rz
+    O.sx = Og.sx
+    O.sy = Og.sy
+    O.sz = Og.sz
+    O.escala = Og.sy
+]
+
+# ----------------------------- Alcas (arrasto) -----------------------------
+Função IniciarAlca(K, Rr) [
+    SalvarHistorico()
+    O = Cena[Selecionado]
+    AlcaAtiva = ModoTransform
+    AlcaK = K
+    AlcaLg = TamanhoGizmo()
+    AlcaOrig = GuardarOrig(O)
+    AlcaAcc = 0
+    Se ModoTransform == "R" [
+        Hh = HitPlanoEixo(Rr, O.x, O.y, O.z, K)
+        AlcaV = VetUnit(Hh.x - O.x, Hh.y - O.y, Hh.z - O.z)
+    ] Senao [
+        AlcaT0 = ParamEixo(Rr, O.x, O.y, O.z, K)
+    ]
+]
+
+Função AtualizarAlca(Rr) [
+    Se Selecionado >= 0 [
+        O = Cena[Selecionado]
+        K = AlcaK
+        Se AlcaAtiva == "G" [
+            T1 = ParamEixo(Rr, AlcaOrig.x, AlcaOrig.y, AlcaOrig.z, K)
+            Dl = T1 - AlcaT0
+            Se K == 0 [ O.x = AlcaOrig.x + Dl ]
+            Se K == 1 [ O.y = AlcaOrig.y + Dl ]
+            Se K == 2 [ O.z = AlcaOrig.z + Dl ]
+        ]
+        Se AlcaAtiva == "S" [
+            T1 = ParamEixo(Rr, AlcaOrig.x, AlcaOrig.y, AlcaOrig.z, K)
+            Fat = 1 + (T1 - AlcaT0) / AlcaLg
+            Se Fat < 0.05 [ Fat = 0.05 ]
+            Se K == 0 [ O.sx = AlcaOrig.sx * Fat ]
+            Se K == 1 [ O.sy = AlcaOrig.sy * Fat ]
+            Se K == 2 [ O.sz = AlcaOrig.sz * Fat ]
+            O.escala = O.sy
+        ]
+        Se AlcaAtiva == "R" [
+            Hh = HitPlanoEixo(Rr, AlcaOrig.x, AlcaOrig.y, AlcaOrig.z, K)
+            Se Hh.ok [
+                Vn = VetUnit(Hh.x - AlcaOrig.x, Hh.y - AlcaOrig.y, Hh.z - AlcaOrig.z)
+                Cx = AlcaV.y * Vn.z - AlcaV.z * Vn.y
+                Cy = AlcaV.z * Vn.x - AlcaV.x * Vn.z
+                Cz = AlcaV.x * Vn.y - AlcaV.y * Vn.x
+                E = EixoK(K)
+                Sn = Cx * E.x + Cy * E.y + Cz * E.z
+                AlcaAcc = AlcaAcc + Sn * 57.29578
+                AlcaV = Vn
+                Se K == 0 [ O.rx = AlcaOrig.rx + AlcaAcc ]
+                Se K == 1 [ O.ry = AlcaOrig.ry + AlcaAcc ]
+                Se K == 2 [ O.rz = AlcaOrig.rz + AlcaAcc ]
+            ]
+        ]
+    ]
+]
+
+# ----------------------------- Modal (G / R / S) ---------------------------
+Função ComecarModal(Tipo) [
+    Se Tipo == "mover" [ ModoTransform = "G" ]
+    Se Tipo == "girar" [ ModoTransform = "R" ]
+    Se Tipo == "escalar" [ ModoTransform = "S" ]
+    Se Selecionado >= 0 [
+        SalvarHistorico()
+        CtxAberto = false
+        CtxMod = false
+        O = Cena[Selecionado]
+        ModalTipo = Tipo
+        ModalOrig = GuardarOrig(O)
+        ModalMX = MX
+        ModalMY = MY
+        Hh = ProjetarMouseNoChao(MX, MY, Larg, Altura, Cam)
+        ModalHX = Hh.x
+        ModalHZ = Hh.z
+        C = TelaDe(O.x, O.y, O.z, Cam, Larg, Altura)
+        Dd = Math.Sqrt((C.x - MX) * (C.x - MX) + (C.y - MY) * (C.y - MY))
+        Se Dd < 4 [ Dd = 4 ]
+        ModalDist = Dd
+    ]
+]
+
+Função AtualizarModal(MX, MY, Larg, Alt, Cam) [
+    Se Selecionado < 0 [
+        ModalTipo = ""
+    ] Senao [
+        O = Cena[Selecionado]
+        Se ModalTipo == "extrudar" [ EmModalAtualizar() ]
+        Se ModalTipo == "chanfro" [ EmModalAtualizar() ]
+        Se ModalTipo == "mover" [
+            Hit = ProjetarMouseNoChao(MX, MY, Larg, Alt, Cam)
+            Se Hit.ok [
+                O.x = ModalOrig.x + (Hit.x - ModalHX)
+                O.z = ModalOrig.z + (Hit.z - ModalHZ)
+            ]
+        ]
+        Se ModalTipo == "girar" [
+            O.ry = ModalOrig.ry + (MX - ModalMX) * 0.5
+        ]
+        Se ModalTipo == "escalar" [
+            C = TelaDe(ModalOrig.x, ModalOrig.y, ModalOrig.z, Cam, Larg, Alt)
+            Dd = Math.Sqrt((C.x - MX) * (C.x - MX) + (C.y - MY) * (C.y - MY))
+            Fat = Dd / ModalDist
+            Se Fat < 0.05 [ Fat = 0.05 ]
+            O.sx = ModalOrig.sx * Fat
+            O.sy = ModalOrig.sy * Fat
+            O.sz = ModalOrig.sz * Fat
+            O.escala = O.sy
+        ]
+    ]
+]
+
+Função CancelarModal() [
+    Se ModalTipo == "extrudar" [ EmCancelarOp() ] Senao [
+    Se ModalTipo == "chanfro" [ EmCancelarOp() ] Senao [
+    Se HistDesfazer.length > 0 [
+        HistDesfazer = RemoverIndice(HistDesfazer, HistDesfazer.length - 1)
+    ]
+    Se Selecionado >= 0 [
+        RestaurarOrig(Cena[Selecionado], ModalOrig)
+    ]
+    ModalTipo = ""
+    ]
+    ]
+]
+
+Função ModalNome() [
+    Y = "MOVER"
+    Se ModalTipo == "girar" [ Y = "ROTAR" ]
+    Se ModalTipo == "escalar" [ Y = "ESCALAR" ]
+    Se ModalTipo == "extrudar" [ Y = "EXTRUDAR" ]
+    Se ModalTipo == "chanfro" [ Y = "CHANFRO" ]
+]
+
+# ----------------------------- Teclado: mover / ajustar -------------------
+Função MoverNoChao(Lat, Fre) [
+    Se Selecionado >= 0 [
+        Bc = BaseCamera(Cam)
+        Fx = Cam.fx
+        Fz = Cam.fz
+        Fl = Math.Sqrt(Fx * Fx + Fz * Fz)
+        Se Fl < 0.000001 [ Fl = 1 ]
+        O = Cena[Selecionado]
+        O.x = O.x + (Fx / Fl) * Fre + Bc.rx * Lat
+        O.z = O.z + (Fz / Fl) * Fre + Bc.rz * Lat
+    ]
+]
+
+Função MoverAltura(D) [
+    Se Selecionado >= 0 [
+        O = Cena[Selecionado]
+        O.y = O.y + D
+    ]
+]
+
+Função ZerarRotacao() [
+    Se Selecionado >= 0 [
+        O = Cena[Selecionado]
+        O.rx = 0
+        O.ry = 0
+        O.rz = 0
+    ]
+]
+
+Função ZerarEscala() [
+    Se Selecionado >= 0 [
+        O = Cena[Selecionado]
+        O.sx = 1
+        O.sy = 1
+        O.sz = 1
+        O.escala = 1
+    ]
+]
+
+Função TrocarSelecao(D) [
+    N = Cena.length
+    Novo = Selecionado + D
+    Se Novo < 0 [ Novo = N - 1 ]
+    Se Novo >= N [ Novo = 0 ]
+    Selecionado = Novo
+]
+
+# ----------------------------- Desenho do gizmo ----------------------------
+Função DesenharEixoK(O, K, Lg, Larg, Alt, Cam, Cor, Modo) [
+    E = EixoK(K)
+    S0 = TelaDe(O.x, O.y, O.z, Cam, Larg, Alt)
+    S1 = TelaDe(O.x + E.x * Lg, O.y + E.y * Lg, O.z + E.z * Lg, Cam, Larg, Alt)
+    Se S0.ok [
+        Se S1.ok [
+            Graphics.Linha(S0.x, S0.y, S1.x, S1.y, Cor)
+            Dx = S1.x - S0.x
+            Dy = S1.y - S0.y
+            Cmp = Math.Sqrt(Dx * Dx + Dy * Dy)
+            Se Cmp > 6 [
+                Ux = Dx / Cmp
+                Uy = Dy / Cmp
+                Se Modo == "G" [
+                    Bx = S1.x - Ux * 12
+                    By = S1.y - Uy * 12
+                    Px = 0 - Uy * 5
+                    Py = Ux * 5
+                    Graphics.Triangulo(S1.x, S1.y, Bx + Px, By + Py, Bx - Px, By - Py, Cor)
+                ] Senao [
+                    Graphics.Retangulo(S1.x - 4, S1.y - 4, 8, 8, Cor, true)
+                ]
+            ]
+            Graphics.Texto(S1.x + 7, S1.y - 4, RotuloEixo(K), Cor, 1)
+        ]
+    ]
+]
+
+Função DesenharAnelK(O, K, Lg, Larg, Alt, Cam, Cor) [
+    Ii = 0
+    Enquanto Ii < 36 [
+        Pa = PontoAnel(O.x, O.y, O.z, K, Lg, Ii * 10)
+        Pb = PontoAnel(O.x, O.y, O.z, K, Lg, (Ii + 1) * 10)
+        Sa = TelaDe(Pa.x, Pa.y, Pa.z, Cam, Larg, Alt)
+        Sb = TelaDe(Pb.x, Pb.y, Pb.z, Cam, Larg, Alt)
+        Se Sa.ok [
+            Se Sb.ok [
+                Graphics.Linha(Sa.x, Sa.y, Sb.x, Sb.y, Cor)
+            ]
+        ]
+        Ii = Ii + 1
+    ]
+]
+
+Função DesenharGizmo(Larg, Alt, Cam) [
+    Se Selecionado >= 0 [
+        O = Cena[Selecionado]
+        Lg = TamanhoGizmo()
+        K = 0
+        Enquanto K < 3 [
+            Cor = CorEixo(K)
+            Se AlcaAtiva != "" [
+                Se AlcaK == K [ Cor = "#ffffff" ]
+            ]
+            Se ModoTransform == "R" [ DesenharAnelK(O, K, Lg, Larg, Alt, Cam, Cor) ]
+            Se ModoTransform == "G" [ DesenharEixoK(O, K, Lg, Larg, Alt, Cam, Cor, "G") ]
+            Se ModoTransform == "S" [ DesenharEixoK(O, K, Lg, Larg, Alt, Cam, Cor, "S") ]
+            K = K + 1
+        ]
+        C = TelaDe(O.x, O.y, O.z, Cam, Larg, Alt)
+        Se C.ok [
+            Graphics.Circulo(C.x, C.y, 3, "#ffffff", true)
+        ]
+    ]
+]
+
+# Cursor 3D: anel no chao sob o mouse.
+Função DesenharCursor3D(Hit, Cam, Larg, Alt) [
+    Se Hit.ok [
+        Ii = 0
+        Enquanto Ii < 24 [
+            Pa = PontoAnel(Hit.x, 0.03, Hit.z, 1, 0.35, Ii * 15)
+            Pb = PontoAnel(Hit.x, 0.03, Hit.z, 1, 0.35, (Ii + 1) * 15)
+            Sa = TelaDe(Pa.x, Pa.y, Pa.z, Cam, Larg, Alt)
+            Sb = TelaDe(Pb.x, Pb.y, Pb.z, Cam, Larg, Alt)
+            Se Sa.ok [
+                Se Sb.ok [
+                    Graphics.Linha(Sa.x, Sa.y, Sb.x, Sb.y, "#ffdd55")
+                ]
+            ]
+            Ii = Ii + 1
+        ]
+    ]
+]
+
+# Cursor de mira na tela (contorno preto + traco branco).
+Função DesenharMira(MX, MY) [
+    Graphics.Modo2D()
+    Graphics.Linha(MX - 11, MY + 1, MX - 4, MY + 1, "#000000")
+    Graphics.Linha(MX + 4, MY + 1, MX + 11, MY + 1, "#000000")
+    Graphics.Linha(MX + 1, MY - 11, MX + 1, MY - 4, "#000000")
+    Graphics.Linha(MX + 1, MY + 4, MX + 1, MY + 11, "#000000")
+    Graphics.Linha(MX - 10, MY, MX - 4, MY, "#ffffff")
+    Graphics.Linha(MX + 4, MY, MX + 10, MY, "#ffffff")
+    Graphics.Linha(MX, MY - 10, MX, MY - 4, "#ffffff")
+    Graphics.Linha(MX, MY + 4, MX, MY + 10, "#ffffff")
+    Graphics.Circulo(MX, MY, 1, "#ffffff", true)
+]
+
+Função DesenharAjuda(Larg, Alt) [
+    Graphics.Modo2D()
+    Se AvisoFrames > 0 [
+        Graphics.Texto(InspW + 10, 40, AvisoTxt, "#ffdd55", 1)
+    ]
+    Se ModalTipo == "" [
+        Se ModoEdicao [
+            Graphics.Texto(InspW + 10, Alt - TLH - 14, "EDICAO  E: extrudar  Ctrl+B: chanfro  Ctrl+R: loop cut  V: vertice/aresta/face  Ctrl+J: modificadores  Ctrl+X/C: desfazer/refazer", "#8a8a8a", 1)
+        ] Senao [
+            Graphics.Texto(InspW + 10, Alt - TLH - 14, "Setas: mover  PgUp/PgDn: altura  G R S: modo  Dir: menu  Ctrl+J: modificadores  Ctrl+X/C: desfazer/refazer  Ctrl+B/N: copiar/colar", "#8a8a8a", 1)
+        ]
+    ] Senao [
+        Graphics.Texto(InspW + 10, Alt - TLH - 14, "Mova o mouse para ajustar. Enter ou clique confirma. Esc cancela.", "#ffdd55", 1)
+    ]
+]
+
+# ----------------------------- Icones (sem emoji) --------------------------
+# Desenhados com primitivas numa caixa de 16x16 pixels a partir de (X, Y).
+Função DesenharIcone(Id, X, Yy, Cor) [
+    Se Id == "cubo" [
+        Graphics.Retangulo(X + 1, Yy + 5, 9, 9, Cor, false)
+        Graphics.Retangulo(X + 5, Yy + 1, 9, 9, Cor, false)
+        Graphics.Linha(X + 1, Yy + 5, X + 5, Yy + 1, Cor)
+        Graphics.Linha(X + 10, Yy + 5, X + 14, Yy + 1, Cor)
+        Graphics.Linha(X + 10, Yy + 14, X + 14, Yy + 10, Cor)
+        Graphics.Linha(X + 1, Yy + 14, X + 5, Yy + 10, Cor)
+    ]
+    Se Id == "esfera" [
+        Graphics.Circulo(X + 8, Yy + 8, 7, Cor, true)
+        Graphics.Circulo(X + 5, Yy + 5, 2, "#222222", true)
+    ]
+    Se Id == "luz_sol" [
+        Graphics.Circulo(X + 8, Yy + 8, 3, Cor, true)
+        Graphics.Linha(X + 8, Yy + 1, X + 8, Yy + 3, Cor)
+        Graphics.Linha(X + 8, Yy + 13, X + 8, Yy + 15, Cor)
+        Graphics.Linha(X + 1, Yy + 8, X + 3, Yy + 8, Cor)
+        Graphics.Linha(X + 13, Yy + 8, X + 15, Yy + 8, Cor)
+        Graphics.Linha(X + 3, Yy + 3, X + 4, Yy + 4, Cor)
+        Graphics.Linha(X + 12, Yy + 12, X + 13, Yy + 13, Cor)
+        Graphics.Linha(X + 12, Yy + 4, X + 13, Yy + 3, Cor)
+        Graphics.Linha(X + 3, Yy + 13, X + 4, Yy + 12, Cor)
+    ]
+    Se Id == "luz_ponto" [
+        Graphics.Circulo(X + 8, Yy + 8, 3, Cor, true)
+        Graphics.Linha(X + 8, Yy + 1, X + 8, Yy + 4, Cor)
+        Graphics.Linha(X + 8, Yy + 12, X + 8, Yy + 15, Cor)
+        Graphics.Linha(X + 1, Yy + 8, X + 4, Yy + 8, Cor)
+        Graphics.Linha(X + 12, Yy + 8, X + 15, Yy + 8, Cor)
+    ]
+    Se Id == "luz_spot" [
+        Graphics.Triangulo(X + 8, Yy + 1, X + 2, Yy + 11, X + 14, Yy + 11, Cor)
+        Graphics.Linha(X + 1, Yy + 15, X + 15, Yy + 15, Cor)
+        Graphics.Circulo(X + 8, Yy + 14, 1, Cor, true)
+    ]
+    Se Id == "mover" [
+        Graphics.Linha(X + 8, Yy + 4, X + 8, Yy + 12, Cor)
+        Graphics.Linha(X + 4, Yy + 8, X + 12, Yy + 8, Cor)
+        Graphics.Triangulo(X + 8, Yy + 0, X + 5, Yy + 4, X + 11, Yy + 4, Cor)
+        Graphics.Triangulo(X + 8, Yy + 16, X + 5, Yy + 12, X + 11, Yy + 12, Cor)
+        Graphics.Triangulo(X + 0, Yy + 8, X + 4, Yy + 5, X + 4, Yy + 11, Cor)
+        Graphics.Triangulo(X + 16, Yy + 8, X + 12, Yy + 5, X + 12, Yy + 11, Cor)
+    ]
+    Se Id == "girar" [
+        Ii = 0
+        Enquanto Ii < 9 [
+            Aa = Ii * 30
+            Ab = (Ii + 1) * 30
+            Graphics.Linha(X + 8 + NgCos(Aa) * 6, Yy + 8 + NgSin(Aa) * 6, X + 8 + NgCos(Ab) * 6, Yy + 8 + NgSin(Ab) * 6, Cor)
+            Ii = Ii + 1
+        ]
+        Graphics.Triangulo(X + 13, Yy + 0, X + 9, Yy + 3, X + 14, Yy + 5, Cor)
+    ]
+    Se Id == "escalar" [
+        Graphics.Retangulo(X + 1, Yy + 8, 7, 7, Cor, false)
+        Graphics.Linha(X + 8, Yy + 8, X + 14, Yy + 2, Cor)
+        Graphics.Retangulo(X + 11, Yy + 0, 5, 5, Cor, true)
+    ]
+    Se Id == "salvar" [
+        Graphics.Retangulo(X + 1, Yy + 1, 14, 14, Cor, false)
+        Graphics.Retangulo(X + 4, Yy + 1, 8, 5, Cor, true)
+        Graphics.Retangulo(X + 4, Yy + 10, 8, 5, Cor, true)
+    ]
+    Se Id == "carregar" [
+        Graphics.Retangulo(X + 1, Yy + 5, 14, 10, Cor, false)
+        Graphics.Retangulo(X + 1, Yy + 2, 6, 3, Cor, true)
+    ]
+    Se Id == "menu" [
+        Graphics.Linha(X + 2, Yy + 4, X + 14, Yy + 4, Cor)
+        Graphics.Linha(X + 2, Yy + 8, X + 14, Yy + 8, Cor)
+        Graphics.Linha(X + 2, Yy + 12, X + 14, Yy + 12, Cor)
+    ]
+    Se Id == "edicao" [
+        Graphics.Linha(X + 3, Yy + 3, X + 13, Yy + 3, Cor)
+        Graphics.Linha(X + 13, Yy + 3, X + 8, Yy + 13, Cor)
+        Graphics.Linha(X + 8, Yy + 13, X + 3, Yy + 3, Cor)
+        Graphics.Retangulo(X + 1, Yy + 1, 4, 4, Cor, true)
+        Graphics.Retangulo(X + 11, Yy + 1, 4, 4, Cor, true)
+        Graphics.Retangulo(X + 6, Yy + 11, 4, 4, Cor, true)
+    ]
+    Se Id == "int_mais" [
+        Graphics.Linha(X + 2, Yy + 8, X + 14, Yy + 8, Cor)
+        Graphics.Linha(X + 8, Yy + 2, X + 8, Yy + 14, Cor)
+    ]
+    Se Id == "int_menos" [
+        Graphics.Linha(X + 2, Yy + 8, X + 14, Yy + 8, Cor)
+    ]
+    Se Id == "cor" [
+        Graphics.Circulo(X + 8, Yy + 8, 7, "#ffaa33", true)
+        Graphics.Circulo(X + 8, Yy + 8, 3, "#222222", true)
+    ]
+    Se Id == "raio_mais" [
+        Graphics.Circulo(X + 8, Yy + 8, 7, Cor, false)
+        Graphics.Linha(X + 8, Yy + 8, X + 15, Yy + 8, Cor)
+    ]
+    Se Id == "raio_menos" [
+        Graphics.Circulo(X + 8, Yy + 8, 7, Cor, false)
+        Graphics.Linha(X + 8, Yy + 8, X + 15, Yy + 8, Cor)
+    ]
+    Se Id == "abre_mais" [
+        Graphics.Triangulo(X + 8, Yy + 1, X + 1, Yy + 15, X + 15, Yy + 15, Cor)
+    ]
+    Se Id == "abre_menos" [
+        Graphics.Triangulo(X + 8, Yy + 1, X + 1, Yy + 15, X + 15, Yy + 15, Cor)
+    ]
+    Se Id == "duplicar" [
+        Graphics.Retangulo(X + 1, Yy + 1, 9, 9, Cor, false)
+        Graphics.Retangulo(X + 5, Yy + 5, 9, 9, Cor, false)
+    ]
+    Se Id == "copiar" [
+        Graphics.Retangulo(X + 3, Yy + 2, 10, 13, Cor, false)
+        Graphics.Retangulo(X + 6, Yy + 0, 4, 3, Cor, true)
+    ]
+    Se Id == "colar" [
+        Graphics.Retangulo(X + 3, Yy + 2, 10, 13, Cor, false)
+        Graphics.Linha(X + 5, Yy + 8, X + 11, Yy + 8, Cor)
+        Graphics.Linha(X + 5, Yy + 11, X + 11, Yy + 11, Cor)
+    ]
+    Se Id == "deletar" [
+        Graphics.Linha(X + 3, Yy + 3, X + 13, Yy + 13, Cor)
+        Graphics.Linha(X + 13, Yy + 3, X + 3, Yy + 13, Cor)
+    ]
+    Se Id == "enquadrar" [
+        Graphics.Linha(X + 1, Yy + 1, X + 5, Yy + 1, Cor)
+        Graphics.Linha(X + 1, Yy + 1, X + 1, Yy + 5, Cor)
+        Graphics.Linha(X + 11, Yy + 1, X + 15, Yy + 1, Cor)
+        Graphics.Linha(X + 15, Yy + 1, X + 15, Yy + 5, Cor)
+        Graphics.Linha(X + 1, Yy + 11, X + 1, Yy + 15, Cor)
+        Graphics.Linha(X + 1, Yy + 15, X + 5, Yy + 15, Cor)
+        Graphics.Linha(X + 11, Yy + 15, X + 15, Yy + 15, Cor)
+        Graphics.Linha(X + 15, Yy + 11, X + 15, Yy + 15, Cor)
+    ]
+    Se Id == "loopcut" [
+        Graphics.Retangulo(X + 2, Yy + 2, 12, 12, Cor, false)
+        Graphics.Linha(X + 2, Yy + 8, X + 14, Yy + 8, "#ffdd55")
+    ]
+    Se Id == "modif" [
+        Graphics.Circulo(X + 8, Yy + 8, 6, Cor, false)
+        Graphics.Circulo(X + 8, Yy + 8, 2, Cor, true)
+    ]
+    Se Id == "espelho_x" [
+        Graphics.Linha(X + 8, Yy + 1, X + 8, Yy + 15, Cor)
+        Graphics.Triangulo(X + 7, Yy + 4, X + 1, Yy + 13, X + 7, Yy + 13, Cor)
+        Graphics.Triangulo(X + 9, Yy + 4, X + 15, Yy + 13, X + 9, Yy + 13, Cor)
+    ]
+    Se Id == "espelho_y" [
+        Graphics.Linha(X + 1, Yy + 8, X + 15, Yy + 8, Cor)
+        Graphics.Triangulo(X + 4, Yy + 7, X + 13, Yy + 7, X + 8, Yy + 1, Cor)
+        Graphics.Triangulo(X + 4, Yy + 9, X + 13, Yy + 9, X + 8, Yy + 15, Cor)
+    ]
+    Se Id == "espelho_z" [
+        Graphics.Linha(X + 2, Yy + 14, X + 14, Yy + 2, Cor)
+        Graphics.Triangulo(X + 1, Yy + 9, X + 6, Yy + 14, X + 1, Yy + 14, Cor)
+        Graphics.Triangulo(X + 15, Yy + 7, X + 10, Yy + 2, X + 15, Yy + 2, Cor)
+    ]
+    Se Id == "array_x" [
+        Graphics.Retangulo(X + 0, Yy + 5, 4, 6, Cor, false)
+        Graphics.Retangulo(X + 6, Yy + 5, 4, 6, Cor, false)
+        Graphics.Retangulo(X + 12, Yy + 5, 4, 6, Cor, false)
+    ]
+    Se Id == "resetar" [
+        Graphics.Circulo(X + 8, Yy + 8, 6, Cor, false)
+        Graphics.Linha(X + 8, Yy + 2, X + 13, Yy + 2, Cor)
+    ]
+    Se Id == "sub_face" [
+        Graphics.Retangulo(X + 2, Yy + 2, 12, 12, Cor, true)
+    ]
+    Se Id == "sub_vertice" [
+        Graphics.Retangulo(X + 5, Yy + 5, 6, 6, Cor, true)
+    ]
+    Se Id == "sub_aresta" [
+        Graphics.Linha(X + 2, Yy + 13, X + 14, Yy + 3, Cor)
+        Graphics.Retangulo(X + 1, Yy + 12, 3, 3, Cor, true)
+        Graphics.Retangulo(X + 12, Yy + 2, 3, 3, Cor, true)
+    ]
+    Se Id == "extrudar" [
+        Graphics.Retangulo(X + 2, Yy + 8, 9, 7, Cor, false)
+        Graphics.Linha(X + 8, Yy + 1, X + 8, Yy + 8, Cor)
+        Graphics.Triangulo(X + 5, Yy + 4, X + 11, Yy + 4, X + 8, Yy + 0, Cor)
+    ]
+    Se Id == "chanfro" [
+        Graphics.Linha(X + 2, Yy + 14, X + 2, Yy + 6, Cor)
+        Graphics.Linha(X + 2, Yy + 6, X + 6, Yy + 2, Cor)
+        Graphics.Linha(X + 6, Yy + 2, X + 14, Yy + 2, Cor)
+    ]
+    Se Id == "bridge" [
+        Graphics.Retangulo(X + 0, Yy + 4, 4, 8, Cor, false)
+        Graphics.Retangulo(X + 12, Yy + 4, 4, 8, Cor, false)
+        Graphics.Linha(X + 4, Yy + 4, X + 12, Yy + 4, Cor)
+        Graphics.Linha(X + 4, Yy + 12, X + 12, Yy + 12, Cor)
+    ]
+    Se Id == "modif_popup" [
+        Graphics.Retangulo(X + 2, Yy + 3, 12, 3, Cor, true)
+        Graphics.Retangulo(X + 2, Yy + 7, 12, 3, Cor, true)
+        Graphics.Retangulo(X + 2, Yy + 11, 12, 3, Cor, true)
+    ]
+]
+
+
+# ======================= Apagar / Duplicar / Views =====================
+
+Função RemoverIndice(Lista, Idx) [
+    Nova = []
+    I = 0
+    Enquanto I < Lista.length [
+        Se I == Idx [
+        ] Senao [
+            Adicionar(Nova, Lista[I])
+        ]
+        I = I + 1
+    ]
+    Y = Nova
+]
+
+Função DeletarSelecionado() [
+    Se Selecionado >= 0 [
+        SalvarHistorico()
+        Se Cena[Selecionado].em_malha != null [
+            Se Cena[Selecionado].em_malha > 0 [ Graphics.MalhaDestruir(Cena[Selecionado].em_malha) ]
+        ]
+        EmUltimoSel = 0 - 2
+        Cena = RemoverIndice(Cena, Selecionado)
+        Selecionado = 0 - 1
+        ArrasteObjeto = false
+        Print "Objeto deletado"
+    ]
+]
+
+Função DuplicarSelecionado() [
+    Se Selecionado >= 0 [
+        SalvarHistorico()
+        O = Cena[Selecionado]
+        Se O.tipo == "luz" [
+            N = NovaLuz(O.luz_tipo)
+            N.malha_id = O.malha_id
+            N.intensidade = O.intensidade
+            N.cor = O.cor
+            N.raio = O.raio
+            N.abertura = O.abertura
+        ] Senao [
+            N = NovoObjeto(O.tipo, 0, 0, 0, O.malha_id)
+        ]
+        N.x = O.x + 0.5
+        N.y = O.y
+        N.z = O.z + 0.5
+        N.rx = O.rx
+        N.ry = O.ry
+        N.rz = O.rz
+        N.escala = O.escala
+        N.sx = O.sx
+        N.sy = O.sy
+        N.sz = O.sz
+        Se O.tipo == "cubo" [
+            N.cortes = O.cortes
+        ]
+        Se O.keyframes != null [
+            N.keyframes = O.keyframes
+        ]
+        EmClonarDe(O, N)
+        Adicionar(Cena, N)
+        Selecionado = Cena.length - 1
+        Print "Duplicado (Shift+D)"
+    ]
+]
+
+Função EnquadrarSelecionado() [
+    Se Selecionado >= 0 [
+        O = Cena[Selecionado]
+        AlvoX = O.x
+        AlvoY = O.y
+        AlvoZ = O.z
+        R = O.sx
+        Se O.sy > R [ R = O.sy ]
+        Se O.sz > R [ R = O.sz ]
+        Distancia = R * 6
+        Se Distancia < 1.0 [ Distancia = 1.0 ]
+        Se Distancia > 200.0 [ Distancia = 200.0 ]
+    ] Senao [
+        AlvoX = 0
+        AlvoY = 0
+        AlvoZ = 0
+        Distancia = 8
+    ]
+]
+
+Função VistaFrontal() [
+    AnguloY = 0
+    AnguloX = 0
+]
+
+Função VistaLateral() [
+    AnguloY = 90
+    AnguloX = 0
+]
+
+Função VistaSuperior() [
+    AnguloY = 0
+    AnguloX = 89
+]
+
+Função VistaTraseira() [
+    AnguloY = 180
+    AnguloX = 0
+]
+
+Função VistaInferior() [
+    AnguloY = 0
+    AnguloX = 0 - 89
+]
+
+Função VistaEsquerda() [
+    AnguloY = 270
+    AnguloX = 0
+]
+
+Função AlternarSelecaoTodos() [
+    Se Cena.length > 0 [
+        Se Selecionado >= 0 [
+            Selecionado = 0 - 1
+        ] Senao [
+            Selecionado = 0
+        ]
+        ArrasteObjeto = false
+        Print "Selecao ajustada"
+    ]
+]
+
+# ======================= Atalhos ========================
+
+Função ProcessarAtalhos(PressEsq, Alt, Shift, Ctrl) [
+    Se Pressionou("esc") [
+        Se LcAtivo [
+            LcAtivo = false
+            Mensagem("Loop cut cancelado")
+        ] Senao [
+            Se CtxAberto [
+                CtxAberto = false
+                CtxMod = false
+            ] Senao [
+                Se ModalTipo != "" [
+                    CancelarModal()
+                ] Senao [
+                    Se EsperandoK [ EsperandoK = false ] Senao [ Graphics.Fechar() ]
+                ]
+            ]
+        ]
+    ]
+    Se Pressionou("enter") [
+        Se ModalTipo != "" [ ModalTipo = "" ]
+    ]
+    Se Ctrl [
+        Se Pressionou("s") [ SalvarCena() ]
+        Se Pressionou("o") [ CarregarCena() ]
+        Se Pressionou("x") [ Desfazer() ]
+        Se Pressionou("c") [ Refazer() ]
+        Se Pressionou("b") [
+            Se ModoEdicao [ EmIniciarOp("chanfro") ] Senao [ CopiarSelecionado() ]
+        ]
+        Se Pressionou("n") [ ColarClipboard() ]
+        Se Pressionou("z") [ IniciarLoopCut() ]
+        Se Pressionou("r") [ IniciarLoopCut() ]
+        Se Pressionou("j") [ AbrirModif() ]
+    ]
+    Se Ctrl [
+        Se Pressionou("a") [ AbrirMenu() ]
+    ] Senao [
+        Se Pressionou("a") [ AlternarSelecaoTodos() ]
+    ]
+    Se EsperandoK == false [
+        Se LcAtivo [
+            Se Pressionou("cima") [ LcAjustar(1) ]
+            Se Pressionou("baixo") [ LcAjustar(0 - 1) ]
+        ]
+        Se LcAtivo == false [
+        Se ModalTipo == "" [
+            Se Selecionado >= 0 [
+                Se Pressionou("cima") [ MoverNoChao(0, 0.1) ]
+                Se Pressionou("baixo") [ MoverNoChao(0, 0 - 0.1) ]
+                Se Pressionou("dir") [ MoverNoChao(0.1, 0) ]
+                Se Pressionou("esq") [ MoverNoChao(0 - 0.1, 0) ]
+            ]
+        ]
+        ]
+        Se Selecionado >= 0 [
+            Se Pressionou("pgup") [ MoverAltura(0.1) ]
+            Se Pressionou("pgdn") [ MoverAltura(0 - 0.1) ]
+            Se Pressionou("home") [ ZerarRotacao() ]
+            Se Pressionou("end") [ ZerarEscala() ]
+        ]
+        Se Cena.length > 0 [
+            Se Pressionou("e") [
+                Se ModoEdicao [ EmIniciarOp("extrudar") ] Senao [ TrocarSelecao(1) ]
+            ]
+            Se Pressionou("q") [ TrocarSelecao(0 - 1) ]
+        ]
+    ]
+    Se Ctrl == false [
+        Se Pressionou("x") [ DeletarSelecionado() ]
+    ]
+    Se Pressionou("backspace") [ DeletarSelecionado() ]
+    Se Shift [
+        Se Pressionou("d") [ DuplicarSelecionado() ]
+    ]
+    Se Ctrl == false [
+        Se Pressionou("g") [ ComecarModal("mover") ]
+        Se Pressionou("r") [ ComecarModal("girar") ]
+        Se Pressionou("s") [ ComecarModal("escalar") ]
+    ]
+    Se Ctrl [
+        Se Pressionou("k") [
+            EsperandoK = true
+            KSel = 0
+        ]
+    ]
+    Se EsperandoK [
+        Se Pressionou("cima") [
+            Se KSel > 0 [ KSel = KSel - 1 ] Senao [ KSel = 7 ]
+        ]
+        Se Pressionou("baixo") [
+            Se KSel < 7 [ KSel = KSel + 1 ] Senao [ KSel = 0 ]
+        ]
+        Se Pressionou("enter") [
+            AdicionarPorIndice(KSel)
+            EsperandoK = false
+        ]
+        Se Pressionou("1") [ AdicionarCubo() ]
+        Se Pressionou("2") [ AdicionarEsfera() ]
+        Se Pressionou("3") [ AdicionarCilindro() ]
+        Se Pressionou("4") [ AdicionarPlano() ]
+        Se Pressionou("5") [ AdicionarRetangulo() ]
+        Se Pressionou("6") [ AdicionarLuz("ponto") ]
+        Se Pressionou("7") [ AdicionarLuz("sol") ]
+        Se Pressionou("8") [ AdicionarLuz("spot") ]
+        Se Pressionou("esc") [ EsperandoK = false ]
+    ]
+    Se Ctrl [
+        Se Pressionou("m") [ AlternarModoEdicao() ]
+    ]
+    Se Ctrl == false [
+        Se Pressionou("espaco") [ AlternarPlay() ]
+        Se Pressionou("k") [ AdicionarKeyframe() ]
+        Se Pressionou("j") [ RemoverKeyframe() ]
+        Se Pressionou("l") [ AlternarLoop() ]
+    ]
+    Se Pressionou("tab") [ AlternarModoEdicao() ]
+    Se ModoEdicao [
+        Se Ctrl == false [
+            Se Pressionou("v") [ EmCiclarSub() ]
+        ]
+    ]
+    PressCor = Pressionou("c")
+    Se Ctrl [
+        PressCor = false
+    ]
+    Se Selecionado >= 0 [
+        O = Cena[Selecionado]
+        Se O.tipo == "luz" [
+            Se Pressionou("i") [
+                Se Shift [
+                    O.intensidade = O.intensidade - 0.1
+                    Se O.intensidade < 0.0 [ O.intensidade = 0.0 ]
+                ] Senao [
+                    O.intensidade = O.intensidade + 0.1
+                ]
+            ]
+            Se PressCor [
+                Se O.cor == "#ffffff" [ O.cor = "#ffaa33" ] Senao [
+                    Se O.cor == "#ffaa33" [ O.cor = "#66aaff" ] Senao [
+                        Se O.cor == "#66aaff" [ O.cor = "#66ff88" ] Senao [
+                            O.cor = "#ffffff"
+                        ]
+                    ]
+                ]
+            ]
+            Se Pressionou("[") [ AjustarLuz("raio", 0 - 0.5) ]
+            Se Pressionou("]") [ AjustarLuz("raio", 0.5) ]
+            Se Pressionou(";") [ AjustarLuz("abre", 0 - 5.0) ]
+            Se Pressionou("'") [ AjustarLuz("abre", 5.0) ]
+        ]
+    ]
+    Se Pressionou("p") [
+        Se FisicaAtiva [ FisicaAtiva = false ] Senao [ FisicaAtiva = true ]
+    ]
+    Se Shift [
+        Se Pressionou("z") [
+            Se SombraAtiva [ SombraAtiva = false ] Senao [ SombraAtiva = true ]
+            Graphics.Sombra3D(SombraAtiva, SombraResolucao)
+        ]
+    ]
+    Se EsperandoK == false [
+        Se Ctrl == false [
+            Se Pressionou("1") [ VistaFrontal() ]
+            Se Pressionou("3") [ VistaLateral() ]
+            Se Pressionou("7") [ VistaSuperior() ]
+            Se Pressionou("5") [ AlternarModoEdicao() ]
+        ] Senao [
+            Se Pressionou("1") [ VistaTraseira() ]
+            Se Pressionou("3") [ VistaEsquerda() ]
+            Se Pressionou("7") [ VistaInferior() ]
+        ]
+    ]
+    Se Pressionou(".") [ EnquadrarSelecionado() ]
+    Se Pressionou("f") [ EnquadrarSelecionado() ]
+    Se Pressionou("+") [ Distancia = Distancia - 0.4 ]
+    Se Pressionou("-") [ Distancia = Distancia + 0.4 ]
+    Se Distancia < 1.0 [ Distancia = 1.0 ]
+    Se Distancia > 200.0 [ Distancia = 200.0 ]
+]
+
+Função AdicionarPorIndice(Sel) [
+    Se Sel == 0 [ AdicionarCubo() ]
+    Se Sel == 1 [ AdicionarEsfera() ]
+    Se Sel == 2 [ AdicionarCilindro() ]
+    Se Sel == 3 [ AdicionarPlano() ]
+    Se Sel == 4 [ AdicionarRetangulo() ]
+    Se Sel == 5 [ AdicionarLuz("ponto") ]
+    Se Sel == 6 [ AdicionarLuz("sol") ]
+    Se Sel == 7 [ AdicionarLuz("spot") ]
+]
+
+Função AdicionarObjeto(Tipo, Malha, Altura) [
+    O = NovoObjeto(Tipo, 0, Altura, 0, Malha)
+    Adicionar(Cena, O)
+    Selecionado = Cena.length - 1
+    Print "Adicionado " + Tipo
+]
+
+Função AdicionarCilindro() [ AdicionarObjeto("cilindro", MeshCilindroId, 0.5) ]
+Função AdicionarPlano()    [ AdicionarObjeto("plano",    MeshPlanoId, 0.001) ]
+Função AdicionarRetangulo() [ AdicionarObjeto("retangulo", MeshRetanguloId, 0.001) ]
+
+Função AdicionarCubo() [
+    O = NovoObjeto("cubo", 0, 0.5, 0, MeshCuboId)
+    Adicionar(Cena, O)
+    Selecionado = Cena.length - 1
+    Print "Adicionado cubo"
+]
+
+Função AdicionarEsfera() [
+    O = NovoObjeto("esfera", 0, 0.5, 0, MeshEsferaId)
+    Adicionar(Cena, O)
+    Selecionado = Cena.length - 1
+    Print "Adicionada esfera"
+]
+
+Função AlternarModoEdicao() [
+    Se ModoEdicao [
+        ModoEdicao = false
+        LcAtivo = false
+        Se ModalTipo == "extrudar" [ ModalTipo = "" ]
+        Se ModalTipo == "chanfro" [ ModalTipo = "" ]
+    ] Senao [
+        ModoEdicao = true
+        EmPrepararSelecionado()
+    ]
+    ArrasteObjeto = false
+]
+
+# ======================= Fisica simples ========================
+
+Função FisicaPasso(Dt) [
+    Se FisicaAtiva [
+        I = 0
+        Enquanto I < Cena.length [
+            O = Cena[I]
+            Se O.tipo == "luz" [
+            ] Senao [
+                O.vy = O.vy + Gravidade * Dt
+                O.x = O.x + O.vx * Dt
+                O.y = O.y + O.vy * Dt
+                O.z = O.z + O.vz * Dt
+                MinY = O.sy * 0.5
+                Se O.tipo == "plano" [ MinY = 0.001 ]
+                Se O.tipo == "retangulo" [ MinY = 0.001 ]
+                Se O.y < MinY [
+                    O.y = MinY
+                    O.vy = 0 - O.vy * Restituicao
+                    Se AbsNum(O.vy) < 0.05 [ O.vy = 0 ]
+                    O.vx = O.vx * 0.9
+                    O.vz = O.vz * 0.9
+                ]
+            ]
+            I = I + 1
+        ]
+    ]
+]
+
+# ======================= Interface (UI) ========================
+
+# Layout responsivo: paineis/botoes proporcionais ao tamanho da tela
+# (com limites), independente da resolucao da janela/terminal.
+Função AtualizarLayout(Larg, Alt) [
+    PainelW = Larg * 0.20
+    Se PainelW < 150 [ PainelW = 150 ]
+    Se PainelW > 240 [ PainelW = 240 ]
+    InspW = Larg * 0.16
+    Se InspW < 120 [ InspW = 120 ]
+    Se InspW > 210 [ InspW = 210 ]
+    Se PainelW + InspW > Larg * 0.45 [
+        Excesso = PainelW + InspW - Larg * 0.45
+        PainelW = PainelW - Excesso / 2
+        InspW = InspW - Excesso / 2
+        Se PainelW < 110 [ PainelW = 110 ]
+        Se InspW < 90 [ InspW = 90 ]
+    ]
+    BtnW = PainelW - 20
+    PassoBotao = 26
+    TLH = Alt * 0.15
+    Se TLH < 64 [
+        TLH = 64
+    ]
+    Se Alt < 560 [ PassoBotao = 22 ]
+    Se Alt < 400 [ PassoBotao = 19 ]
+]
+
+Função DesenharFerramenta(X, Letra, Id, Rot) [
+    Fundo = "#444466"
+    Se ModoTransform == Letra [ Fundo = "#4488ff" ]
+    Graphics.Retangulo(X, 6, 112, 18, Fundo, true)
+    DesenharIcone(Id, X + 4, 7, "#ffffff")
+    Graphics.Texto(X + 24, 10, Rot + " (" + Letra + ")", "#ffffff", 1)
+]
+
+Função DesenharToolbar(Larg, Alt) [
+    Graphics.Modo2D()
+    Graphics.Retangulo(0, 0, Larg, 30, "#2a2a34", true)
+    Graphics.Retangulo(0, 0, Larg, 3, "#4488ff", true)
+    Graphics.Texto(10, 8, "NG EDITOR 3D", "#ffffff", 2)
+    Se Larg >= 760 [
+        DesenharFerramenta(214, "G", "mover", "MOVER")
+        DesenharFerramenta(334, "R", "girar", "ROTAR")
+        DesenharFerramenta(454, "S", "escalar", "ESCALAR")
+    ]
+    Se ModalTipo != "" [
+        Graphics.Texto(590, 10, "MODO " + ModalNome() + "  (Enter confirma, Esc cancela)", "#ffdd55", 1)
+    ]
+]
+
+Função DesenharPainelEsquerdo(Larg, Alt, Botoes) [
+    Graphics.Modo2D()
+    Graphics.Retangulo(Larg - PainelW, 0, PainelW, Alt, "#1e1e24", true)
+    Graphics.Retangulo(Larg - PainelW, 0, 2, Alt, "#444444", true)
+    Graphics.Texto(Larg - PainelW + 10, 12, "ESCOLAR", "#888888", 1)
+    YObj = 40 + Botoes.length * PassoBotao + 12
+    Se YObj < Alt - 40 [
+        Graphics.Texto(Larg - PainelW + 10, YObj, "OBJETOS", "#888888", 1)
+        Sob = IndiceListaSob(Larg, Alt, Botoes)
+        I = 0
+        Yy = YObj + 22
+        Enquanto I < Cena.length [
+            Se Yy <= Alt - 18 [
+                Se I == Sob [
+                    Se I != Selecionado [
+                        Graphics.Retangulo(Larg - PainelW + 6, Yy - 2, PainelW - 12, 18, "#2a3a52", true)
+                    ]
+                ]
+                Se I == Selecionado [
+                    Graphics.Retangulo(Larg - PainelW + 6, Yy - 2, PainelW - 12, 18, "#3a5a8a", true)
+                ]
+                Graphics.Texto(Larg - PainelW + 10, Yy, JSON.Stringify(I) + ": " + Cena[I].tipo, "#cccccc", 1)
+            ]
+            Yy = Yy + 16
+            I = I + 1
+        ]
+    ]
+]
+
+Função DesenharInspector(Larg, Alt) [
+    Graphics.Modo2D()
+    Graphics.Retangulo(0, 0, InspW, Alt, "#16161c", true)
+    Graphics.Retangulo(0, 0, 2, Alt, "#444444", true)
+    Graphics.Texto(10, 12, "INSPECTOR", "#888888", 1)
+    Se Selecionado >= 0 [
+        O = Cena[Selecionado]
+        Graphics.Texto(10, 34, "OBJETO", "#888888", 1)
+        Graphics.Texto(10, 50, O.tipo, "#ffffff", 1)
+        Graphics.Texto(10, 66, "pos " + JSON.Stringify(O.x) + "," + JSON.Stringify(O.y) + "," + JSON.Stringify(O.z), "#cccccc", 1)
+        Graphics.Texto(10, 82, "rot " + JSON.Stringify(O.rx) + "," + JSON.Stringify(O.ry) + "," + JSON.Stringify(O.rz), "#cccccc", 1)
+        Graphics.Texto(10, 98, "esc " + JSON.Stringify(O.sx) + "," + JSON.Stringify(O.sy) + "," + JSON.Stringify(O.sz), "#cccccc", 1)
+        Se O.tipo == "luz" [
+            Graphics.Texto(10, 114, "LUZ " + O.luz_tipo, "#ffff99", 1)
+            Graphics.Texto(10, 130, "int " + JSON.Stringify(O.intensidade), "#ffff99", 1)
+            Graphics.Texto(10, 146, "cor " + O.cor, "#ffff99", 1)
+            Graphics.Texto(10, 162, "raio " + JSON.Stringify(O.raio), "#ffff99", 1)
+            Graphics.Texto(10, 178, "abertura " + JSON.Stringify(O.abertura), "#ffff99", 1)
+        ]
+    ] Senao [
+        Graphics.Texto(10, 34, "CENA", "#888888", 1)
+        Graphics.Texto(10, 50, "objetos " + JSON.Stringify(Cena.length), "#cccccc", 1)
+    ]
+    Graphics.Texto(10, 210, "ILUMINACAO", "#888888", 1)
+    Graphics.Texto(10, 226, "sol int " + JSON.Stringify(SolInt), "#ffcc66", 1)
+    Graphics.Texto(10, 242, "amb int " + JSON.Stringify(AmbInt), "#66ccff", 1)
+    Graphics.Texto(10, 258, "sombra " + JSON.Stringify(SombraAtiva) + " res " + JSON.Stringify(SombraResolucao), "#66ff88", 1)
+]
+
+Função DesenharPainelDireito(Larg, Alt) [
+    Graphics.Modo2D()
+    Graphics.Retangulo(0, 0, InspW, Alt, "#16161c", true)
+    Graphics.Retangulo(0, 0, 2, Alt, "#444444", true)
+    DesenharInspector(Larg, Alt)
+]
+
+Função DesenharMenu(Larg, Alt) [
+    Graphics.Modo2D()
+    Graphics.Retangulo(0, 0, Larg, Alt, "#000000aa", true)
+    N = MenuN()
+    ItemH = 20
+    MW = 340
+    MH = N * ItemH + 44
+    Se MW > Larg - 20 [ MW = Larg - 20 ]
+    Se MH > Alt - 20 [ MH = Alt - 20 ]
+    Se MW < 60 [ MW = 60 ]
+    Se MH < 40 [ MH = 40 ]
+    X0 = Larg / 2 - MW / 2
+    Y0 = Alt / 2 - MH / 2
+    Graphics.Retangulo(X0, Y0, MW, MH, "#1e1e24", true)
+    Graphics.Retangulo(X0, Y0, MW, 2, "#4488ff", true)
+    Graphics.Texto(X0 + 12, Y0 + 10, "MENU", "#888888", 1)
+    I = 0
+    Enquanto I < N [
+        Yy = Y0 + 34 + I * ItemH
+        Se Yy + ItemH <= Y0 + MH - 4 [
+            Se I == MenuSel [
+                Graphics.Retangulo(X0 + 6, Yy - 2, MW - 12, ItemH, "#3a5a8a", true)
+            ]
+            Graphics.Texto(X0 + 14, Yy, MenuNome(I), "#ffffff", 1)
+        ]
+        I = I + 1
+    ]
+]
+
+# ======================= Botoes UI ========================
+
+Função NovoBotao(Id, Rotulo, Cor) [
+    B = JSON.Parse("{}")
+    B.id = Id
+    B.rot = Rotulo
+    B.cor = Cor
+    Y = B
+]
+
+Função ConstruirBotoes() [
+    L = []
+    Adicionar(L, NovoBotao("menu", "Menu  (Ctrl+A)", "#3a5a8a"))
+    Adicionar(L, NovoBotao("edicao", "Modo Edicao  (Ctrl+M)", "#5a3a7a"))
+    Cf_a = "#8a5a2a"
+    Cf_b = "#4a3a6a"
+    Se ModoEdicao [
+        Se ModoEditSub == "face" [ Cf_a = "#d9822b" ]
+    ]
+    Adicionar(L, NovoBotao("sub_face", "Selecionar Face", Cf_a))
+    Se ModoEdicao [
+        Cf_v = Cf_b
+        Cf_e = Cf_b
+        Se ModoEditSub == "vertice" [ Cf_v = "#8a5adb" ]
+        Se ModoEditSub == "aresta" [ Cf_e = "#8a5adb" ]
+        Adicionar(L, NovoBotao("sub_vertice", "Selecionar Vertice", Cf_v))
+        Adicionar(L, NovoBotao("sub_aresta", "Selecionar Aresta", Cf_e))
+        Adicionar(L, NovoBotao("extrudar", "Extrudar  (E)", "#2a6a5a"))
+        Adicionar(L, NovoBotao("chanfro", "Chanfro  (Ctrl+B)", "#2a6a5a"))
+        Adicionar(L, NovoBotao("loopcut", "Loop Cut  (Ctrl+R)", "#2a6a5a"))
+        Adicionar(L, NovoBotao("bridge", "Bridge Loops", "#2a6a5a"))
+        Adicionar(L, NovoBotao("modif_popup", "Modificadores  (Ctrl+J)", "#3a5a8a"))
+    ]
+    Adicionar(L, NovoBotao("cubo", "Criar Cubo", "#4a5a4a"))
+    Adicionar(L, NovoBotao("esfera", "Criar Esfera", "#4a5a4a"))
+    Adicionar(L, NovoBotao("luz_ponto", "Criar Luz Ponto", "#7a6a3a"))
+    Adicionar(L, NovoBotao("luz_sol", "Criar Luz Sol", "#7a5a2a"))
+    Adicionar(L, NovoBotao("luz_spot", "Criar Luz Spot", "#3a6a7a"))
+    Adicionar(L, NovoBotao("mover", "Mover  (G)", "#444444"))
+    Adicionar(L, NovoBotao("girar", "Girar  (R)", "#444444"))
+    Adicionar(L, NovoBotao("escalar", "Escalar  (S)", "#444444"))
+    Adicionar(L, NovoBotao("salvar", "Salvar  (Ctrl+S)", "#3a7a5a"))
+    Adicionar(L, NovoBotao("carregar", "Carregar  (Ctrl+O)", "#7a3a5a"))
+    Se Selecionado >= 0 [
+        O = Cena[Selecionado]
+        Se O.tipo == "luz" [
+            Adicionar(L, NovoBotao("int_mais", "Luz: Intensidade +", "#6a5a2a"))
+            Adicionar(L, NovoBotao("int_menos", "Luz: Intensidade -", "#6a5a2a"))
+            Adicionar(L, NovoBotao("cor", "Luz: Trocar Cor", "#6a5a2a"))
+            Adicionar(L, NovoBotao("raio_mais", "Luz: Raio +", "#2a5a6a"))
+            Adicionar(L, NovoBotao("raio_menos", "Luz: Raio -", "#2a5a6a"))
+            Adicionar(L, NovoBotao("abre_mais", "Luz: Abertura +", "#2a5a6a"))
+            Adicionar(L, NovoBotao("abre_menos", "Luz: Abertura -", "#2a5a6a"))
+        ]
+    ]
+    Y = L
+]
+
+Função DesenharBotoes(Botoes, Larg, Alt) [
+    I = 0
+    Enquanto I < Botoes.length [
+        B = Botoes[I]
+        By = 40 + I * PassoBotao
+        Graphics.Modo2D()
+        Graphics.Retangulo(Larg - PainelW + 8, By, BtnW, PassoBotao - 4, B.cor, true)
+        DesenharIcone(B.id, Larg - PainelW + 12, By + 3, "#ffffff")
+        Graphics.Texto(Larg - PainelW + 34, By + 5, B.rot, "#ffffff", 1)
+        I = I + 1
+    ]
+]
+
+Função ClicarBotoes(Botoes, MXn, MYn, Larg) [
+    I = 0
+    Enquanto I < Botoes.length [
+        B = Botoes[I]
+        By = 40 + I * PassoBotao
+        Se MXn >= Larg - PainelW + 8 [
+            Se MXn <= Larg - PainelW + 8 + BtnW [
+                Se MYn >= By [
+                    Se MYn <= By + PassoBotao - 4 [
+                        ExecutarBotao(B.id)
+                    ]
+                ]
+            ]
+        ]
+        I = I + 1
+    ]
+]
+
+Função ExecutarBotao(Id) [
+    Se Id == "menu" [ AbrirMenu() ]
+    Se Id == "edicao" [ AlternarModoEdicao() ]
+    Se Id == "sub_face" [ EmDefinirSub("face") ]
+    Se Id == "sub_vertice" [ EmDefinirSub("vertice") ]
+    Se Id == "sub_aresta" [ EmDefinirSub("aresta") ]
+    Se Id == "extrudar" [ EmIniciarOp("extrudar") ]
+    Se Id == "chanfro" [ EmIniciarOp("chanfro") ]
+    Se Id == "loopcut" [ IniciarLoopCut() ]
+    Se Id == "bridge" [ EmBridge() ]
+    Se Id == "modif_popup" [ AbrirModif() ]
+    Se Id == "cubo" [ AdicionarCubo() ]
+    Se Id == "esfera" [ AdicionarEsfera() ]
+    Se Id == "luz_ponto" [ AdicionarLuz("ponto") ]
+    Se Id == "luz_sol" [ AdicionarLuz("sol") ]
+    Se Id == "luz_spot" [ AdicionarLuz("spot") ]
+    Se Id == "mover" [ ModoTransform = "G" ]
+    Se Id == "girar" [ ModoTransform = "R" ]
+    Se Id == "escalar" [ ModoTransform = "S" ]
+    Se Id == "salvar" [ SalvarCena() ]
+    Se Id == "carregar" [ CarregarCena() ]
+    Se Id == "int_mais" [ AjustarLuz("int", 0.1) ]
+    Se Id == "int_menos" [ AjustarLuz("int", 0 - 0.1) ]
+    Se Id == "raio_mais" [ AjustarLuz("raio", 0.5) ]
+    Se Id == "raio_menos" [ AjustarLuz("raio", 0 - 0.5) ]
+    Se Id == "abre_mais" [ AjustarLuz("abre", 5.0) ]
+    Se Id == "abre_menos" [ AjustarLuz("abre", 0 - 5.0) ]
+    Se Id == "cor" [
+        Se Selecionado >= 0 [
+            O = Cena[Selecionado]
+            Se O.tipo == "luz" [
+                Se O.cor == "#ffffff" [ O.cor = "#ffaa33" ] Senao [
+                    Se O.cor == "#ffaa33" [ O.cor = "#66aaff" ] Senao [
+                        Se O.cor == "#66aaff" [ O.cor = "#66ff88" ] Senao [
+                            O.cor = "#ffffff"
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+]
+
+# ======================= Menu modal (legado, Ctrl+A) ========================
+
+Função AbrirMenu() [
+    MenuAberto = true
+    MenuSel = 0
+]
+
+Função FecharMenu() [ MenuAberto = false ]
+
+Função MenuN() [ Y = 12 ]
+
+Função MenuNome(I) [
+    Se I == 0 [ Y = "Criar: Cubo" ]
+    Se I == 1 [ Y = "Criar: Esfera" ]
+    Se I == 2 [ Y = "Criar: Cilindro" ]
+    Se I == 3 [ Y = "Criar: Plano" ]
+    Se I == 4 [ Y = "Criar: Lampada Ponto" ]
+    Se I == 5 [ Y = "Criar: Lampada Sol" ]
+    Se I == 6 [ Y = "Criar: Lampada Spot" ]
+    Se I == 7 [ Y = "Modo de Edicao: Entrar" ]
+    Se I == 8 [ Y = "Modificadores: Aplicar Subdivisao" ]
+    Se I == 9 [ Y = "Modificadores: Espelhar" ]
+    Se I == 10 [ Y = "Manipulacao: Mover Vertice" ]
+    Se I == 11 [ Y = "Manipulacao: Extrudar Face" ]
+]
+
+Função MenuAcao(Sel) [
+    Se Sel == 0 [ AdicionarCubo() ]
+    Se Sel == 1 [ AdicionarEsfera() ]
+    Se Sel == 2 [ AdicionarCilindro() ]
+    Se Sel == 3 [ AdicionarPlano() ]
+    Se Sel == 4 [ AdicionarLuz("ponto") ]
+    Se Sel == 5 [ AdicionarLuz("sol") ]
+    Se Sel == 6 [ AdicionarLuz("spot") ]
+    Se Sel == 7 [ ModoEdicao = true ]
+    Se Sel == 8 [ Print "Use Ctrl+R (loop cut) no modo edicao" ]
+    Se Sel == 9 [ Print "Espelhar ainda nao implementado" ]
+    Se Sel == 10 [ ModoEdicao = true ]
+    Se Sel == 11 [ Print "Selecione uma face no modo edicao e pressione E" ]
+]
+
+Função ProcessarMenu() [
+    N = MenuN()
+    Se Pressionou("cima") [
+        Se MenuSel > 0 [ MenuSel = MenuSel - 1 ] Senao [ MenuSel = N - 1 ]
+    ]
+    Se Pressionou("baixo") [
+        Se MenuSel < N - 1 [ MenuSel = MenuSel + 1 ] Senao [ MenuSel = 0 ]
+    ]
+    Se Pressionou("enter") [
+        MenuAcao(MenuSel)
+        FecharMenu()
+    ]
+    Se Pressionou("esc") [ FecharMenu() ]
+]
+
+# ======================================================================
+# EDICAO DE MALHA REAL (vertices / arestas / faces) - estilo Blender
+# ----------------------------------------------------------------------
+# Cada objeto editavel guarda  O.em = { v: [x,y,z,...], f: [[i0,i1,i2,i3], ...] }
+# em espaco LOCAL, com faces em sentido anti-horario vistas de fora (CCW).
+# Atalhos (modo edicao):  E extrudar | Ctrl+B chanfro | Ctrl+R loop cut |
+# Bridge Loops (2 faces ou 2 loops de aresta) | Ctrl+J menu de modificadores
+# NOTA NG: atribuicao dentro de funcao altera variavel global de mesmo nome,
+# por isso as variaveis locais deste bloco usam prefixo unico por funcao.
+# ======================================================================
+
+EmObj = 0 - 1
+EmUltimoSel = 0 - 2
+EmSelV = []
+EmSelE = []
+EmSelF = []
+EmEd = []
+EmEdF = []
+EmMapaAr = JSON.Parse("{}")
+EmW = []
+EmP = []
+EmFrente = []
+EmVisE = []
+EmVisV = []
+EmClkAnt = 0 - 1
+LcAtivo = false
+LcN = 1
+LcEdge = 0 - 1
+LcEdgeAnt = 0 - 2
+LcAnel = []
+ModifAberto = false
+ModifSel = 0
+ModifX = 0
+ModifY = 0
+EmOpIdx = []
+EmOpBase = []
+EmOpDir = []
+EmOpPar = 0
+EmOpMax = 1
+EmOpSvx = 0
+EmOpSvy = 0
+EmOpSv2 = 1
+EmOpMX = 0
+EmOpMY = 0
+
+Função DefIdx(Di_l, Di_i, Di_v) [
+    JSON.Definir(Di_l, JSON.Stringify(Di_i), Di_v)
+    Y = Di_l
+]
+
+Função EmZeros(Ez_n) [
+    Ez_l = []
+    Ez_k = 0
+    Enquanto Ez_k < Ez_n [
+        Adicionar(Ez_l, 0)
+        Ez_k = Ez_k + 1
+    ]
+    Y = Ez_l
+]
+
+Função EmChave(Ek_a, Ek_b) [
+    Se Ek_a < Ek_b [
+        Y = JSON.Stringify(Ek_a) + "_" + JSON.Stringify(Ek_b)
+    ] Senao [
+        Y = JSON.Stringify(Ek_b) + "_" + JSON.Stringify(Ek_a)
+    ]
+]
+
+Função EmChaveDir(Ed_a, Ed_b) [
+    Y = JSON.Stringify(Ed_a) + ">" + JSON.Stringify(Ed_b)
+]
+
+Função EmContar(Ec_l) [
+    Ec_s = 0
+    Ec_k = 0
+    Enquanto Ec_k < Ec_l.length [
+        Se Ec_l[Ec_k] == 1 [ Ec_s = Ec_s + 1 ]
+        Ec_k = Ec_k + 1
+    ]
+    Y = Ec_s
+]
+
+Função EmNovoVert(Nv_em, Nv_x, Nv_y, Nv_z) [
+    Nv_i = Nv_em.v.length / 3
+    Adicionar(Nv_em.v, Nv_x)
+    Adicionar(Nv_em.v, Nv_y)
+    Adicionar(Nv_em.v, Nv_z)
+    Y = Nv_i
+]
+
+# ----------------------------- Primitivas ----------------------------
+
+Função EmCriarCaixa(Cx_r) [
+    Cx_v = []
+    Cx_f = []
+    Cx_k = 0
+    Enquanto Cx_k <= Cx_r [
+        Cx_y = Cx_k / Cx_r - 0.5
+        Adicionar(Cx_v, 0 - 0.5)
+        Adicionar(Cx_v, Cx_y)
+        Adicionar(Cx_v, 0 - 0.5)
+        Adicionar(Cx_v, 0.5)
+        Adicionar(Cx_v, Cx_y)
+        Adicionar(Cx_v, 0 - 0.5)
+        Adicionar(Cx_v, 0.5)
+        Adicionar(Cx_v, Cx_y)
+        Adicionar(Cx_v, 0.5)
+        Adicionar(Cx_v, 0 - 0.5)
+        Adicionar(Cx_v, Cx_y)
+        Adicionar(Cx_v, 0.5)
+        Cx_k = Cx_k + 1
+    ]
+    Cx_k = 0
+    Enquanto Cx_k < Cx_r [
+        Cx_b0 = Cx_k * 4
+        Cx_b1 = Cx_b0 + 4
+        Cx_a = 0
+        Enquanto Cx_a < 4 [
+            Cx_fr = Cx_a + 1
+            Se Cx_fr > 3 [ Cx_fr = 0 ]
+            Adicionar(Cx_f, [Cx_b0 + Cx_fr, Cx_b0 + Cx_a, Cx_b1 + Cx_a, Cx_b1 + Cx_fr])
+            Cx_a = Cx_a + 1
+        ]
+        Cx_k = Cx_k + 1
+    ]
+    Cx_t = Cx_r * 4
+    Adicionar(Cx_f, [Cx_t + 3, Cx_t + 2, Cx_t + 1, Cx_t])
+    Adicionar(Cx_f, [0, 1, 2, 3])
+    Cx_em = JSON.Parse("{}")
+    Cx_em.v = Cx_v
+    Cx_em.f = Cx_f
+    Y = Cx_em
+]
+
+Função EmCriarPlano(Pl_w, Pl_d) [
+    Pl_hx = Pl_w * 0.5
+    Pl_hz = Pl_d * 0.5
+    Pl_v = []
+    Adicionar(Pl_v, 0 - Pl_hx)
+    Adicionar(Pl_v, 0)
+    Adicionar(Pl_v, Pl_hz)
+    Adicionar(Pl_v, Pl_hx)
+    Adicionar(Pl_v, 0)
+    Adicionar(Pl_v, Pl_hz)
+    Adicionar(Pl_v, Pl_hx)
+    Adicionar(Pl_v, 0)
+    Adicionar(Pl_v, 0 - Pl_hz)
+    Adicionar(Pl_v, 0 - Pl_hx)
+    Adicionar(Pl_v, 0)
+    Adicionar(Pl_v, 0 - Pl_hz)
+    Pl_f = []
+    Adicionar(Pl_f, [0, 1, 2, 3])
+    Pl_em = JSON.Parse("{}")
+    Pl_em.v = Pl_v
+    Pl_em.f = Pl_f
+    Y = Pl_em
+]
+
+Função EmCriarCilindro(Cl_n) [
+    Cl_v = []
+    Cl_f = []
+    Cl_j = 0
+    Enquanto Cl_j < Cl_n [
+        Cl_ang = Cl_j * 360 / Cl_n
+        Adicionar(Cl_v, 0.5 * NgCos(Cl_ang))
+        Adicionar(Cl_v, 0 - 0.5)
+        Adicionar(Cl_v, 0.5 * NgSin(Cl_ang))
+        Cl_j = Cl_j + 1
+    ]
+    Cl_j = 0
+    Enquanto Cl_j < Cl_n [
+        Cl_ang = Cl_j * 360 / Cl_n
+        Adicionar(Cl_v, 0.5 * NgCos(Cl_ang))
+        Adicionar(Cl_v, 0.5)
+        Adicionar(Cl_v, 0.5 * NgSin(Cl_ang))
+        Cl_j = Cl_j + 1
+    ]
+    Cl_j = 0
+    Enquanto Cl_j < Cl_n [
+        Cl_j2 = Cl_j + 1
+        Se Cl_j2 >= Cl_n [ Cl_j2 = 0 ]
+        Adicionar(Cl_f, [Cl_j2, Cl_j, Cl_n + Cl_j, Cl_n + Cl_j2])
+        Cl_j = Cl_j + 1
+    ]
+    Cl_top = []
+    Cl_bot = []
+    Cl_j = 0
+    Enquanto Cl_j < Cl_n [
+        Adicionar(Cl_bot, Cl_j)
+        Adicionar(Cl_top, Cl_n + Cl_n - 1 - Cl_j)
+        Cl_j = Cl_j + 1
+    ]
+    Adicionar(Cl_f, Cl_top)
+    Adicionar(Cl_f, Cl_bot)
+    Cl_em = JSON.Parse("{}")
+    Cl_em.v = Cl_v
+    Cl_em.f = Cl_f
+    Y = Cl_em
+]
+
+# ----------------------------- Geometria basica ----------------------
+
+# Normal (Newell) e centro da face Nf_f usando a lista plana de vertices Nf_v.
+Função EmNormalFace(Nf_v, Nf_f) [
+    Nf_n = Nf_f.length
+    Nf_nx = 0
+    Nf_ny = 0
+    Nf_nz = 0
+    Nf_cx = 0
+    Nf_cy = 0
+    Nf_cz = 0
+    Nf_i = 0
+    Enquanto Nf_i < Nf_n [
+        Nf_j = Nf_i + 1
+        Se Nf_j >= Nf_n [ Nf_j = 0 ]
+        Nf_a = Nf_f[Nf_i] * 3
+        Nf_b = Nf_f[Nf_j] * 3
+        Nf_ax = Nf_v[Nf_a]
+        Nf_ay = Nf_v[Nf_a + 1]
+        Nf_az = Nf_v[Nf_a + 2]
+        Nf_bx = Nf_v[Nf_b]
+        Nf_by = Nf_v[Nf_b + 1]
+        Nf_bz = Nf_v[Nf_b + 2]
+        Nf_nx = Nf_nx + (Nf_ay - Nf_by) * (Nf_az + Nf_bz)
+        Nf_ny = Nf_ny + (Nf_az - Nf_bz) * (Nf_ax + Nf_bx)
+        Nf_nz = Nf_nz + (Nf_ax - Nf_bx) * (Nf_ay + Nf_by)
+        Nf_cx = Nf_cx + Nf_ax
+        Nf_cy = Nf_cy + Nf_ay
+        Nf_cz = Nf_cz + Nf_az
+        Nf_i = Nf_i + 1
+    ]
+    Nf_len = Math.Sqrt(Nf_nx * Nf_nx + Nf_ny * Nf_ny + Nf_nz * Nf_nz)
+    Nf_r = JSON.Parse("{}")
+    Nf_r.nx = 0
+    Nf_r.ny = 1
+    Nf_r.nz = 0
+    Se Nf_len > 0.0000001 [
+        Nf_r.nx = Nf_nx / Nf_len
+        Nf_r.ny = Nf_ny / Nf_len
+        Nf_r.nz = Nf_nz / Nf_len
+    ]
+    Nf_r.cx = Nf_cx / Nf_n
+    Nf_r.cy = Nf_cy / Nf_n
+    Nf_r.cz = Nf_cz / Nf_n
+    Y = Nf_r
+]
+
+# Vetor unitario de A para B (lista plana).
+Função EmDir(Dr_v, Dr_a, Dr_b) [
+    Dr_pa = Dr_a * 3
+    Dr_pb = Dr_b * 3
+    Y = VetUnit(Dr_v[Dr_pb] - Dr_v[Dr_pa], Dr_v[Dr_pb + 1] - Dr_v[Dr_pa + 1], Dr_v[Dr_pb + 2] - Dr_v[Dr_pa + 2])
+]
+
+# Constroi a lista de arestas unicas (EmEd = a,b com a<b) e as faces vizinhas (EmEdF).
+Função EmConstruirArestas(Ca_em) [
+    EmEd = []
+    EmEdF = []
+    EmMapaAr = JSON.Parse("{}")
+    Ca_fs = Ca_em.f
+    Ca_f = 0
+    Enquanto Ca_f < Ca_fs.length [
+        Ca_fc = Ca_fs[Ca_f]
+        Ca_n = Ca_fc.length
+        Ca_k = 0
+        Enquanto Ca_k < Ca_n [
+            Ca_k2 = Ca_k + 1
+            Se Ca_k2 >= Ca_n [ Ca_k2 = 0 ]
+            Ca_a = Ca_fc[Ca_k]
+            Ca_b = Ca_fc[Ca_k2]
+            Ca_key = EmChave(Ca_a, Ca_b)
+            Ca_ix = EmMapaAr[Ca_key]
+            Se Ca_ix == null [
+                Ca_ne = EmEd.length / 2
+                Se Ca_a < Ca_b [
+                    Adicionar(EmEd, Ca_a)
+                    Adicionar(EmEd, Ca_b)
+                ] Senao [
+                    Adicionar(EmEd, Ca_b)
+                    Adicionar(EmEd, Ca_a)
+                ]
+                Adicionar(EmEdF, Ca_f)
+                Adicionar(EmEdF, 0 - 1)
+                JSON.Definir(EmMapaAr, Ca_key, Ca_ne)
+            ] Senao [
+                DefIdx(EmEdF, Ca_ix * 2 + 1, Ca_f)
+            ]
+            Ca_k = Ca_k + 1
+        ]
+        Ca_f = Ca_f + 1
+    ]
+    Y = EmEd.length / 2
+]
+
+Função EmSelLimpar(Sl_em) [
+    EmSelV = EmZeros(Sl_em.v.length / 3)
+    EmSelE = EmZeros(EmEd.length / 2)
+    EmSelF = EmZeros(Sl_em.f.length)
+    Y = 0
+]
+
+# Selecao por vertices -> arestas/faces derivadas.
+Função EmFlushDeV(Fv_em) [
+    Fv_i = 0
+    Enquanto Fv_i < EmEd.length / 2 [
+        Fv_s = 0
+        Se EmSelV[EmEd[Fv_i * 2]] == 1 [
+            Se EmSelV[EmEd[Fv_i * 2 + 1]] == 1 [ Fv_s = 1 ]
+        ]
+        DefIdx(EmSelE, Fv_i, Fv_s)
+        Fv_i = Fv_i + 1
+    ]
+    Fv_f = 0
+    Enquanto Fv_f < Fv_em.f.length [
+        Fv_fc = Fv_em.f[Fv_f]
+        Fv_ok = 1
+        Fv_k = 0
+        Enquanto Fv_k < Fv_fc.length [
+            Se EmSelV[Fv_fc[Fv_k]] == 0 [ Fv_ok = 0 ]
+            Fv_k = Fv_k + 1
+        ]
+        DefIdx(EmSelF, Fv_f, Fv_ok)
+        Fv_f = Fv_f + 1
+    ]
+    Y = 0
+]
+
+# Selecao por arestas -> vertices/faces derivados.
+Função EmFlushDeE(Fe_em) [
+    EmSelV = EmZeros(Fe_em.v.length / 3)
+    Fe_i = 0
+    Enquanto Fe_i < EmEd.length / 2 [
+        Se EmSelE[Fe_i] == 1 [
+            DefIdx(EmSelV, EmEd[Fe_i * 2], 1)
+            DefIdx(EmSelV, EmEd[Fe_i * 2 + 1], 1)
+        ]
+        Fe_i = Fe_i + 1
+    ]
+    Fe_f = 0
+    Enquanto Fe_f < Fe_em.f.length [
+        Fe_fc = Fe_em.f[Fe_f]
+        Fe_ok = 1
+        Fe_k = 0
+        Enquanto Fe_k < Fe_fc.length [
+            Fe_k2 = Fe_k + 1
+            Se Fe_k2 >= Fe_fc.length [ Fe_k2 = 0 ]
+            Fe_ix = EmMapaAr[EmChave(Fe_fc[Fe_k], Fe_fc[Fe_k2])]
+            Se Fe_ix == null [ Fe_ok = 0 ] Senao [
+                Se EmSelE[Fe_ix] == 0 [ Fe_ok = 0 ]
+            ]
+            Fe_k = Fe_k + 1
+        ]
+        DefIdx(EmSelF, Fe_f, Fe_ok)
+        Fe_f = Fe_f + 1
+    ]
+    Y = 0
+]
+
+# Selecao por faces -> vertices/arestas derivados.
+Função EmFlushDeF(Ff_em) [
+    EmSelV = EmZeros(Ff_em.v.length / 3)
+    EmSelE = EmZeros(EmEd.length / 2)
+    Ff_f = 0
+    Enquanto Ff_f < Ff_em.f.length [
+        Se EmSelF[Ff_f] == 1 [
+            Ff_fc = Ff_em.f[Ff_f]
+            Ff_k = 0
+            Enquanto Ff_k < Ff_fc.length [
+                Ff_k2 = Ff_k + 1
+                Se Ff_k2 >= Ff_fc.length [ Ff_k2 = 0 ]
+                DefIdx(EmSelV, Ff_fc[Ff_k], 1)
+                Ff_ix = EmMapaAr[EmChave(Ff_fc[Ff_k], Ff_fc[Ff_k2])]
+                Se Ff_ix != null [ DefIdx(EmSelE, Ff_ix, 1) ]
+                Ff_k = Ff_k + 1
+            ]
+        ]
+        Ff_f = Ff_f + 1
+    ]
+    Y = 0
+]
+
+# ----------------------------- Extrudar (E) --------------------------
+# Prepara a extrusao das faces selecionadas (EmSelF). Cria vertices novos e
+# faces laterais; deixa em EmOp* o que deve ser movido ao longo da normal.
+# Retorna "" se ok, ou uma mensagem de erro.
+Função EmExtrudarTopo(Ex_em) [
+    Ex_msg = ""
+    Ex_nf = EmContar(EmSelF)
+    Se Ex_nf == 0 [ Ex_msg = "Extrudar: selecione uma face (modo Face)" ]
+    Se Ex_nf > 0 [
+        Ex_fs = Ex_em.f
+        Ex_dir = JSON.Parse("{}")
+        Ex_f = 0
+        Enquanto Ex_f < Ex_fs.length [
+            Se EmSelF[Ex_f] == 1 [
+                Ex_fc = Ex_fs[Ex_f]
+                Ex_k = 0
+                Enquanto Ex_k < Ex_fc.length [
+                    Ex_k2 = Ex_k + 1
+                    Se Ex_k2 >= Ex_fc.length [ Ex_k2 = 0 ]
+                    JSON.Definir(Ex_dir, EmChaveDir(Ex_fc[Ex_k], Ex_fc[Ex_k2]), 1)
+                    Ex_k = Ex_k + 1
+                ]
+            ]
+            Ex_f = Ex_f + 1
+        ]
+        Ex_nv0 = Ex_em.v.length / 3
+        Ex_novo = EmZeros(Ex_nv0)
+        Ex_bord = []
+        Ex_f = 0
+        Enquanto Ex_f < Ex_fs.length [
+            Se EmSelF[Ex_f] == 1 [
+                Ex_fc = Ex_fs[Ex_f]
+                Ex_k = 0
+                Enquanto Ex_k < Ex_fc.length [
+                    Ex_k2 = Ex_k + 1
+                    Se Ex_k2 >= Ex_fc.length [ Ex_k2 = 0 ]
+                    Ex_a = Ex_fc[Ex_k]
+                    Ex_b = Ex_fc[Ex_k2]
+                    Se Ex_dir[EmChaveDir(Ex_b, Ex_a)] == null [
+                        Adicionar(Ex_bord, Ex_a)
+                        Adicionar(Ex_bord, Ex_b)
+                    ]
+                    Ex_k = Ex_k + 1
+                ]
+            ]
+            Ex_f = Ex_f + 1
+        ]
+        Ex_nx = 0
+        Ex_ny = 0
+        Ex_nz = 0
+        Ex_f = 0
+        Enquanto Ex_f < Ex_fs.length [
+            Se EmSelF[Ex_f] == 1 [
+                Ex_nn = EmNormalFace(Ex_em.v, Ex_fs[Ex_f])
+                Ex_nx = Ex_nx + Ex_nn.nx
+                Ex_ny = Ex_ny + Ex_nn.ny
+                Ex_nz = Ex_nz + Ex_nn.nz
+            ]
+            Ex_f = Ex_f + 1
+        ]
+        Ex_un = VetUnit(Ex_nx, Ex_ny, Ex_nz)
+        Se Ex_un.x == 0 [ Se Ex_un.y == 0 [ Se Ex_un.z == 0 [ Ex_un.y = 1 ] ] ]
+        # duplica somente os vertices de borda
+        Ex_i = 0
+        Enquanto Ex_i < Ex_bord.length [
+            Ex_a = Ex_bord[Ex_i]
+            Se Ex_novo[Ex_a] == 0 [
+                Ex_pa = Ex_a * 3
+                DefIdx(Ex_novo, Ex_a, EmNovoVert(Ex_em, Ex_em.v[Ex_pa], Ex_em.v[Ex_pa + 1], Ex_em.v[Ex_pa + 2]))
+            ]
+            Ex_i = Ex_i + 2
+        ]
+        Ex_mov = EmZeros(Ex_nv0)
+        EmOpIdx = []
+        Ex_f = 0
+        Enquanto Ex_f < Ex_fs.length [
+            Se EmSelF[Ex_f] == 1 [
+                Ex_fc = Ex_fs[Ex_f]
+                Ex_nfc = []
+                Ex_k = 0
+                Enquanto Ex_k < Ex_fc.length [
+                    Ex_v = Ex_fc[Ex_k]
+                    Ex_u = Ex_v
+                    Se Ex_novo[Ex_v] > 0 [ Ex_u = Ex_novo[Ex_v] ]
+                    Se Ex_mov[Ex_v] == 0 [
+                        DefIdx(Ex_mov, Ex_v, 1)
+                        Adicionar(EmOpIdx, Ex_u)
+                    ]
+                    Adicionar(Ex_nfc, Ex_u)
+                    Ex_k = Ex_k + 1
+                ]
+                DefIdx(Ex_fs, Ex_f, Ex_nfc)
+            ]
+            Ex_f = Ex_f + 1
+        ]
+        Ex_i = 0
+        Enquanto Ex_i < Ex_bord.length [
+            Ex_a = Ex_bord[Ex_i]
+            Ex_b = Ex_bord[Ex_i + 1]
+            Adicionar(Ex_fs, [Ex_a, Ex_b, Ex_novo[Ex_b], Ex_novo[Ex_a]])
+            Adicionar(EmSelF, 0)
+            Ex_i = Ex_i + 2
+        ]
+        EmOpBase = []
+        EmOpDir = []
+        Ex_i = 0
+        Enquanto Ex_i < EmOpIdx.length [
+            Ex_pa = EmOpIdx[Ex_i] * 3
+            Adicionar(EmOpBase, Ex_em.v[Ex_pa])
+            Adicionar(EmOpBase, Ex_em.v[Ex_pa + 1])
+            Adicionar(EmOpBase, Ex_em.v[Ex_pa + 2])
+            Adicionar(EmOpDir, Ex_un.x)
+            Adicionar(EmOpDir, Ex_un.y)
+            Adicionar(EmOpDir, Ex_un.z)
+            Ex_i = Ex_i + 1
+        ]
+        EmOpPar = 0
+        EmOpMax = 1000
+        EmConstruirArestas(Ex_em)
+        EmFlushDeF(Ex_em)
+    ]
+    Y = Ex_msg
+]
+
+# Aplica EmOpPar: posicao = base + dir * parametro.
+Função EmOpAplicar(Oa_em, Oa_par) [
+    EmOpPar = Oa_par
+    Oa_i = 0
+    Enquanto Oa_i < EmOpIdx.length [
+        Oa_p = EmOpIdx[Oa_i] * 3
+        Oa_q = Oa_i * 3
+        DefIdx(Oa_em.v, Oa_p, EmOpBase[Oa_q] + EmOpDir[Oa_q] * Oa_par)
+        DefIdx(Oa_em.v, Oa_p + 1, EmOpBase[Oa_q + 1] + EmOpDir[Oa_q + 1] * Oa_par)
+        DefIdx(Oa_em.v, Oa_p + 2, EmOpBase[Oa_q + 2] + EmOpDir[Oa_q + 2] * Oa_par)
+        Oa_i = Oa_i + 1
+    ]
+    Y = 0
+]
+
+# ----------------------------- Chanfro (Ctrl+B) ----------------------
+# Chanfra a borda da(s) face(s) selecionada(s): a face encolhe para dentro e o
+# anel de borda desce pelas arestas vizinhas, criando uma faixa chanfrada.
+Função EmChanfroTopo(Cb_em) [
+    Cb_msg = ""
+    Cb_nf = EmContar(EmSelF)
+    Se Cb_nf == 0 [ Cb_msg = "Chanfro: selecione face(s) (modo Face) - chanfra a borda da selecao" ]
+    Se Cb_nf > 0 [
+        Cb_fs = Cb_em.f
+        Cb_v = Cb_em.v
+        Cb_nv0 = Cb_v.length / 3
+        Cb_dir = JSON.Parse("{}")
+        Cb_f = 0
+        Enquanto Cb_f < Cb_fs.length [
+            Se EmSelF[Cb_f] == 1 [
+                Cb_fc = Cb_fs[Cb_f]
+                Cb_k = 0
+                Enquanto Cb_k < Cb_fc.length [
+                    Cb_k2 = Cb_k + 1
+                    Se Cb_k2 >= Cb_fc.length [ Cb_k2 = 0 ]
+                    JSON.Definir(Cb_dir, EmChaveDir(Cb_fc[Cb_k], Cb_fc[Cb_k2]), 1)
+                    Cb_k = Cb_k + 1
+                ]
+            ]
+            Cb_f = Cb_f + 1
+        ]
+        # arestas de borda (a->b) com a face dona; prox/ant por vertice
+        Cb_bord = []
+        Cb_prox = EmZeros(Cb_nv0)
+        Cb_ant = EmZeros(Cb_nv0)
+        Cb_emb = EmZeros(Cb_nv0)
+        Cb_ux = EmZeros(Cb_nv0)
+        Cb_uy = EmZeros(Cb_nv0)
+        Cb_uz = EmZeros(Cb_nv0)
+        Cb_fn = JSON.Parse("{}")
+        Cb_minlen = 1000000
+        Cb_f = 0
+        Enquanto Cb_f < Cb_fs.length [
+            Se EmSelF[Cb_f] == 1 [
+                Cb_fc = Cb_fs[Cb_f]
+                Cb_nn = EmNormalFace(Cb_v, Cb_fc)
+                Cb_k = 0
+                Enquanto Cb_k < Cb_fc.length [
+                    Cb_k2 = Cb_k + 1
+                    Se Cb_k2 >= Cb_fc.length [ Cb_k2 = 0 ]
+                    Cb_a = Cb_fc[Cb_k]
+                    Cb_b = Cb_fc[Cb_k2]
+                    Se Cb_dir[EmChaveDir(Cb_b, Cb_a)] == null [
+                        Adicionar(Cb_bord, Cb_a)
+                        Adicionar(Cb_bord, Cb_b)
+                        DefIdx(Cb_prox, Cb_a, Cb_b + 1)
+                        DefIdx(Cb_ant, Cb_b, Cb_a + 1)
+                        DefIdx(Cb_emb, Cb_a, 1)
+                        DefIdx(Cb_emb, Cb_b, 1)
+                        Cb_d = EmDir(Cb_v, Cb_a, Cb_b)
+                        # perpendicular para dentro da face: n x d
+                        Cb_px = Cb_nn.ny * Cb_d.z - Cb_nn.nz * Cb_d.y
+                        Cb_py = Cb_nn.nz * Cb_d.x - Cb_nn.nx * Cb_d.z
+                        Cb_pz = Cb_nn.nx * Cb_d.y - Cb_nn.ny * Cb_d.x
+                        Cb_pu = VetUnit(Cb_px, Cb_py, Cb_pz)
+                        DefIdx(Cb_ux, Cb_a, Cb_pu.x)
+                        DefIdx(Cb_uy, Cb_a, Cb_pu.y)
+                        DefIdx(Cb_uz, Cb_a, Cb_pu.z)
+                        Cb_pa = Cb_a * 3
+                        Cb_pb = Cb_b * 3
+                        Cb_dx = Cb_v[Cb_pb] - Cb_v[Cb_pa]
+                        Cb_dy = Cb_v[Cb_pb + 1] - Cb_v[Cb_pa + 1]
+                        Cb_dz = Cb_v[Cb_pb + 2] - Cb_v[Cb_pa + 2]
+                        Cb_ln = Math.Sqrt(Cb_dx * Cb_dx + Cb_dy * Cb_dy + Cb_dz * Cb_dz)
+                        Se Cb_ln < Cb_minlen [ Cb_minlen = Cb_ln ]
+                    ]
+                    Cb_k = Cb_k + 1
+                ]
+            ]
+            Cb_f = Cb_f + 1
+        ]
+        Se Cb_bord.length == 0 [ Cb_msg = "Chanfro: a selecao nao tem borda (malha fechada inteira)" ]
+        Se Cb_bord.length > 0 [
+            # vertices novos do topo (um por vertice de borda)
+            Cb_novo = EmZeros(Cb_nv0)
+            Cb_ring = []
+            Cb_i = 0
+            Enquanto Cb_i < Cb_bord.length [
+                Cb_a = Cb_bord[Cb_i]
+                Se Cb_novo[Cb_a] == 0 [
+                    Cb_pa = Cb_a * 3
+                    DefIdx(Cb_novo, Cb_a, EmNovoVert(Cb_em, Cb_v[Cb_pa], Cb_v[Cb_pa + 1], Cb_v[Cb_pa + 2]))
+                    Adicionar(Cb_ring, Cb_a)
+                ]
+                Cb_i = Cb_i + 2
+            ]
+            # direcoes: topo (para dentro) e anel original (para fora/baixo)
+            EmOpIdx = []
+            EmOpBase = []
+            EmOpDir = []
+            Cb_i = 0
+            Enquanto Cb_i < Cb_ring.length [
+                Cb_a = Cb_ring[Cb_i]
+                Cb_pa = Cb_a * 3
+                Cb_p = Cb_ant[Cb_a] - 1
+                Cb_u1x = Cb_ux[Cb_p]
+                Cb_u1y = Cb_uy[Cb_p]
+                Cb_u1z = Cb_uz[Cb_p]
+                Cb_u2x = Cb_ux[Cb_a]
+                Cb_u2y = Cb_uy[Cb_a]
+                Cb_u2z = Cb_uz[Cb_a]
+                Cb_dot = Cb_u1x * Cb_u2x + Cb_u1y * Cb_u2y + Cb_u1z * Cb_u2z
+                Cb_den = 1 + Cb_dot
+                Se Cb_den < 0.25 [ Cb_den = 0.25 ]
+                Cb_inx = (Cb_u1x + Cb_u2x) / Cb_den
+                Cb_iny = (Cb_u1y + Cb_u2y) / Cb_den
+                Cb_inz = (Cb_u1z + Cb_u2z) / Cb_den
+                # direcao para fora: media das arestas que saem do vertice por faces nao selecionadas
+                Cb_n1 = Cb_ant[Cb_a] - 1
+                Cb_n2 = Cb_prox[Cb_a] - 1
+                Cb_ox = 0
+                Cb_oy = 0
+                Cb_oz = 0
+                Cb_cnt = 0
+                Cb_vis = JSON.Parse("{}")
+                Cb_f = 0
+                Enquanto Cb_f < Cb_fs.length [
+                    Se EmSelF[Cb_f] == 0 [
+                        Cb_fc = Cb_fs[Cb_f]
+                        Cb_k = 0
+                        Enquanto Cb_k < Cb_fc.length [
+                            Se Cb_fc[Cb_k] == Cb_a [
+                                Cb_kp = Cb_k - 1
+                                Se Cb_kp < 0 [ Cb_kp = Cb_fc.length - 1 ]
+                                Cb_kn = Cb_k + 1
+                                Se Cb_kn >= Cb_fc.length [ Cb_kn = 0 ]
+                                Cb_ws = [Cb_fc[Cb_kp], Cb_fc[Cb_kn]]
+                                Cb_w = 0
+                                Enquanto Cb_w < 2 [
+                                    Cb_o = Cb_ws[Cb_w]
+                                    Se Cb_o != Cb_n1 [
+                                        Se Cb_o != Cb_n2 [
+                                            Se Cb_vis[JSON.Stringify(Cb_o)] == null [
+                                                JSON.Definir(Cb_vis, JSON.Stringify(Cb_o), 1)
+                                                Cb_dd = EmDir(Cb_v, Cb_a, Cb_o)
+                                                Cb_ox = Cb_ox + Cb_dd.x
+                                                Cb_oy = Cb_oy + Cb_dd.y
+                                                Cb_oz = Cb_oz + Cb_dd.z
+                                                Cb_cnt = Cb_cnt + 1
+                                            ]
+                                        ]
+                                    ]
+                                    Cb_w = Cb_w + 1
+                                ]
+                            ]
+                            Cb_k = Cb_k + 1
+                        ]
+                    ]
+                    Cb_f = Cb_f + 1
+                ]
+                Cb_ou = VetUnit(Cb_ox, Cb_oy, Cb_oz)
+                Se Cb_cnt == 0 [
+                    Cb_ou = VetUnit(0, 0 - 1, 0)
+                ]
+                # anel original: move para fora
+                Adicionar(EmOpIdx, Cb_a)
+                Adicionar(EmOpBase, Cb_v[Cb_pa])
+                Adicionar(EmOpBase, Cb_v[Cb_pa + 1])
+                Adicionar(EmOpBase, Cb_v[Cb_pa + 2])
+                Adicionar(EmOpDir, Cb_ou.x)
+                Adicionar(EmOpDir, Cb_ou.y)
+                Adicionar(EmOpDir, Cb_ou.z)
+                # topo novo: move para dentro
+                Adicionar(EmOpIdx, Cb_novo[Cb_a])
+                Adicionar(EmOpBase, Cb_v[Cb_pa])
+                Adicionar(EmOpBase, Cb_v[Cb_pa + 1])
+                Adicionar(EmOpBase, Cb_v[Cb_pa + 2])
+                Adicionar(EmOpDir, Cb_inx)
+                Adicionar(EmOpDir, Cb_iny)
+                Adicionar(EmOpDir, Cb_inz)
+                Cb_i = Cb_i + 1
+            ]
+            # faces selecionadas passam a usar os vertices novos do topo
+            Cb_f = 0
+            Enquanto Cb_f < Cb_fs.length [
+                Se EmSelF[Cb_f] == 1 [
+                    Cb_fc = Cb_fs[Cb_f]
+                    Cb_nfc = []
+                    Cb_k = 0
+                    Enquanto Cb_k < Cb_fc.length [
+                        Cb_u = Cb_fc[Cb_k]
+                        Se Cb_novo[Cb_u] > 0 [ Cb_u = Cb_novo[Cb_u] ]
+                        Adicionar(Cb_nfc, Cb_u)
+                        Cb_k = Cb_k + 1
+                    ]
+                    DefIdx(Cb_fs, Cb_f, Cb_nfc)
+                ]
+                Cb_f = Cb_f + 1
+            ]
+            # faixa chanfrada
+            Cb_i = 0
+            Enquanto Cb_i < Cb_bord.length [
+                Cb_a = Cb_bord[Cb_i]
+                Cb_b = Cb_bord[Cb_i + 1]
+                Adicionar(Cb_fs, [Cb_a, Cb_b, Cb_novo[Cb_b], Cb_novo[Cb_a]])
+                Adicionar(EmSelF, 0)
+                Cb_i = Cb_i + 2
+            ]
+            EmOpPar = 0
+            EmOpMax = Cb_minlen * 0.45
+            EmConstruirArestas(Cb_em)
+            EmFlushDeF(Cb_em)
+        ]
+    ]
+    Y = Cb_msg
+]
+
+# ----------------------------- Loop cut (Ctrl+R) ---------------------
+
+# Procura a face g != Vz_f que contenha a aresta Vz_b -> Vz_a. Retorna {g, k}.
+Função EmVizinha(Vz_em, Vz_f, Vz_a, Vz_b) [
+    Vz_r = JSON.Parse("{}")
+    Vz_r.g = 0 - 1
+    Vz_r.k = 0
+    Vz_fs = Vz_em.f
+    Vz_g = 0
+    Enquanto Vz_g < Vz_fs.length [
+        Se Vz_g != Vz_f [
+            Vz_fc = Vz_fs[Vz_g]
+            Vz_m = Vz_fc.length
+            Vz_k = 0
+            Enquanto Vz_k < Vz_m [
+                Vz_k2 = Vz_k + 1
+                Se Vz_k2 >= Vz_m [ Vz_k2 = 0 ]
+                Se Vz_fc[Vz_k] == Vz_b [
+                    Se Vz_fc[Vz_k2] == Vz_a [
+                        Vz_r.g = Vz_g
+                        Vz_r.k = Vz_k
+                    ]
+                ]
+                Vz_k = Vz_k + 1
+            ]
+        ]
+        Vz_g = Vz_g + 1
+    ]
+    Y = Vz_r
+]
+
+# Anel de quads a partir da face An_f0, aresta de entrada na posicao An_i0.
+# Retorna lista plana [f, i, f, i, ...] em ordem. Para em bordas e em faces que nao sao quadrilateros.
+Função EmAnelDe(An_em, An_f0, An_i0) [
+    An_fs = An_em.f
+    An_visit = EmZeros(An_fs.length)
+    An_fwd = []
+    An_f = An_f0
+    An_i = An_i0
+    An_cont = true
+    Enquanto An_cont [
+        Adicionar(An_fwd, An_f)
+        Adicionar(An_fwd, An_i)
+        DefIdx(An_visit, An_f, 1)
+        An_fc = An_fs[An_f]
+        An_a = An_fc[(An_i + 2) % 4]
+        An_b = An_fc[(An_i + 3) % 4]
+        An_nb = EmVizinha(An_em, An_f, An_a, An_b)
+        An_cont = false
+        Se An_nb.g >= 0 [
+            Se An_fs[An_nb.g].length == 4 [
+                Se An_visit[An_nb.g] == 0 [
+                    An_f = An_nb.g
+                    An_i = An_nb.k
+                    An_cont = true
+                ]
+            ]
+        ]
+    ]
+    # fechado? (a ultima face encosta na primeira pela aresta de saida)
+    An_fechado = false
+    An_lf = An_fwd[An_fwd.length - 2]
+    An_li = An_fwd[An_fwd.length - 1]
+    An_lc = An_fs[An_lf]
+    An_t = EmVizinha(An_em, An_lf, An_lc[(An_li + 2) % 4], An_lc[(An_li + 3) % 4])
+    Se An_t.g == An_f0 [ An_fechado = true ]
+    An_back = []
+    Se An_fechado == false [
+        An_f = An_f0
+        An_i = An_i0
+        An_cont = true
+        Enquanto An_cont [
+            An_fc = An_fs[An_f]
+            An_a = An_fc[An_i]
+            An_b = An_fc[(An_i + 1) % 4]
+            An_nb = EmVizinha(An_em, An_f, An_a, An_b)
+            An_cont = false
+            Se An_nb.g >= 0 [
+                Se An_fs[An_nb.g].length == 4 [
+                    Se An_visit[An_nb.g] == 0 [
+                        An_f = An_nb.g
+                        An_i = (An_nb.k + 2) % 4
+                        DefIdx(An_visit, An_f, 1)
+                        Adicionar(An_back, An_f)
+                        Adicionar(An_back, An_i)
+                        An_cont = true
+                    ]
+                ]
+            ]
+        ]
+    ]
+    An_res = []
+    An_j = An_back.length - 2
+    Enquanto An_j >= 0 [
+        Adicionar(An_res, An_back[An_j])
+        Adicionar(An_res, An_back[An_j + 1])
+        An_j = An_j - 2
+    ]
+    An_j = 0
+    Enquanto An_j < An_fwd.length [
+        Adicionar(An_res, An_fwd[An_j])
+        Adicionar(An_res, An_fwd[An_j + 1])
+        An_j = An_j + 2
+    ]
+    Y = An_res
+]
+
+# Cria Cc_n vertices ao longo da aresta (a,b) uma unica vez; devolve a lista (de a ate b).
+Função EmCortaAresta(Cc_em, Cc_mapa, Cc_a, Cc_b, Cc_n, Cc_novos) [
+    Cc_key = EmChave(Cc_a, Cc_b)
+    Se Cc_mapa[Cc_key] == null [
+        Cc_lo = Cc_a
+        Cc_hi = Cc_b
+        Se Cc_a > Cc_b [
+            Cc_lo = Cc_b
+            Cc_hi = Cc_a
+        ]
+        Cc_pl = Cc_lo * 3
+        Cc_ph = Cc_hi * 3
+        Cc_l = []
+        Cc_j = 1
+        Enquanto Cc_j <= Cc_n [
+            Cc_t = Cc_j / (Cc_n + 1)
+            Cc_id = EmNovoVert(Cc_em, Cc_em.v[Cc_pl] + (Cc_em.v[Cc_ph] - Cc_em.v[Cc_pl]) * Cc_t, Cc_em.v[Cc_pl + 1] + (Cc_em.v[Cc_ph + 1] - Cc_em.v[Cc_pl + 1]) * Cc_t, Cc_em.v[Cc_pl + 2] + (Cc_em.v[Cc_ph + 2] - Cc_em.v[Cc_pl + 2]) * Cc_t)
+            Adicionar(Cc_l, Cc_id)
+            Adicionar(Cc_novos, Cc_id)
+            Cc_j = Cc_j + 1
+        ]
+        JSON.Definir(Cc_mapa, Cc_key, Cc_l)
+    ]
+    Y = 0
+]
+
+# Pontos criados na aresta a->b, na ordem de a para b.
+Função EmPontosAresta(Pa_mapa, Pa_a, Pa_b) [
+    Pa_l = Pa_mapa[EmChave(Pa_a, Pa_b)]
+    Pa_r = []
+    Se Pa_l != null [
+        Se Pa_a < Pa_b [
+            Pa_k = 0
+            Enquanto Pa_k < Pa_l.length [
+                Adicionar(Pa_r, Pa_l[Pa_k])
+                Pa_k = Pa_k + 1
+            ]
+        ] Senao [
+            Pa_k = Pa_l.length - 1
+            Enquanto Pa_k >= 0 [
+                Adicionar(Pa_r, Pa_l[Pa_k])
+                Pa_k = Pa_k - 1
+            ]
+        ]
+    ]
+    Y = Pa_r
+]
+
+# Executa o corte: Co_n cortes ao longo do anel. Retorna a lista de vertices novos.
+Função EmCortar(Co_em, Co_anel, Co_n) [
+    Co_fs = Co_em.f
+    Co_ii = EmZeros(Co_fs.length)
+    Co_flag = EmZeros(Co_fs.length)
+    Co_mapa = JSON.Parse("{}")
+    Co_novos = []
+    Co_r = 0
+    Enquanto Co_r < Co_anel.length [
+        Co_f = Co_anel[Co_r]
+        Co_i = Co_anel[Co_r + 1]
+        DefIdx(Co_flag, Co_f, 1)
+        DefIdx(Co_ii, Co_f, Co_i)
+        Co_fc = Co_fs[Co_f]
+        EmCortaAresta(Co_em, Co_mapa, Co_fc[Co_i], Co_fc[(Co_i + 1) % 4], Co_n, Co_novos)
+        EmCortaAresta(Co_em, Co_mapa, Co_fc[(Co_i + 2) % 4], Co_fc[(Co_i + 3) % 4], Co_n, Co_novos)
+        Co_r = Co_r + 2
+    ]
+    Co_nf = []
+    Co_f = 0
+    Enquanto Co_f < Co_fs.length [
+        Co_fc = Co_fs[Co_f]
+        Se Co_flag[Co_f] == 1 [
+            Co_i = Co_ii[Co_f]
+            Co_p0 = Co_fc[Co_i]
+            Co_p1 = Co_fc[(Co_i + 1) % 4]
+            Co_p2 = Co_fc[(Co_i + 2) % 4]
+            Co_p3 = Co_fc[(Co_i + 3) % 4]
+            Co_A = [Co_p0]
+            Co_ma = EmPontosAresta(Co_mapa, Co_p0, Co_p1)
+            Co_k = 0
+            Enquanto Co_k < Co_ma.length [
+                Adicionar(Co_A, Co_ma[Co_k])
+                Co_k = Co_k + 1
+            ]
+            Adicionar(Co_A, Co_p1)
+            Co_B = [Co_p3]
+            Co_mb = EmPontosAresta(Co_mapa, Co_p3, Co_p2)
+            Co_k = 0
+            Enquanto Co_k < Co_mb.length [
+                Adicionar(Co_B, Co_mb[Co_k])
+                Co_k = Co_k + 1
+            ]
+            Adicionar(Co_B, Co_p2)
+            Co_j = 0
+            Enquanto Co_j <= Co_n [
+                Adicionar(Co_nf, [Co_A[Co_j], Co_A[Co_j + 1], Co_B[Co_j + 1], Co_B[Co_j]])
+                Co_j = Co_j + 1
+            ]
+        ] Senao [
+            Co_nfc = []
+            Co_m = Co_fc.length
+            Co_k = 0
+            Enquanto Co_k < Co_m [
+                Co_k2 = Co_k + 1
+                Se Co_k2 >= Co_m [ Co_k2 = 0 ]
+                Adicionar(Co_nfc, Co_fc[Co_k])
+                Co_pt = EmPontosAresta(Co_mapa, Co_fc[Co_k], Co_fc[Co_k2])
+                Co_q = 0
+                Enquanto Co_q < Co_pt.length [
+                    Adicionar(Co_nfc, Co_pt[Co_q])
+                    Co_q = Co_q + 1
+                ]
+                Co_k = Co_k + 1
+            ]
+            Adicionar(Co_nf, Co_nfc)
+        ]
+        Co_f = Co_f + 1
+    ]
+    Co_em.f = Co_nf
+    Y = Co_novos
+]
+
+# ----------------------------- Bridge loops --------------------------
+
+# Remove vertices sem uso e reindexa as faces.
+Função EmCompactar(Cp_em) [
+    Cp_nv = Cp_em.v.length / 3
+    Cp_uso = EmZeros(Cp_nv)
+    Cp_f = 0
+    Enquanto Cp_f < Cp_em.f.length [
+        Cp_fc = Cp_em.f[Cp_f]
+        Cp_k = 0
+        Enquanto Cp_k < Cp_fc.length [
+            DefIdx(Cp_uso, Cp_fc[Cp_k], 1)
+            Cp_k = Cp_k + 1
+        ]
+        Cp_f = Cp_f + 1
+    ]
+    Cp_map = EmZeros(Cp_nv)
+    Cp_nvv = []
+    Cp_n = 0
+    Cp_i = 0
+    Enquanto Cp_i < Cp_nv [
+        Se Cp_uso[Cp_i] == 1 [
+            DefIdx(Cp_map, Cp_i, Cp_n)
+            Adicionar(Cp_nvv, Cp_em.v[Cp_i * 3])
+            Adicionar(Cp_nvv, Cp_em.v[Cp_i * 3 + 1])
+            Adicionar(Cp_nvv, Cp_em.v[Cp_i * 3 + 2])
+            Cp_n = Cp_n + 1
+        ]
+        Cp_i = Cp_i + 1
+    ]
+    Cp_nf = []
+    Cp_f = 0
+    Enquanto Cp_f < Cp_em.f.length [
+        Cp_fc = Cp_em.f[Cp_f]
+        Cp_nfc = []
+        Cp_k = 0
+        Enquanto Cp_k < Cp_fc.length [
+            Adicionar(Cp_nfc, Cp_map[Cp_fc[Cp_k]])
+            Cp_k = Cp_k + 1
+        ]
+        Adicionar(Cp_nf, Cp_nfc)
+        Cp_f = Cp_f + 1
+    ]
+    Cp_em.v = Cp_nvv
+    Cp_em.f = Cp_nf
+    Y = 0
+]
+
+# Loops de borda: arestas (a->b) em que a reversa (b->a) nao existe entre as faces dadas.
+# Retorna lista de loops; cada loop e uma lista de vertices na ordem de percurso das faces.
+Função EmLoopsDeFaces(Lf_em, Lf_sel) [
+    Lf_fs = Lf_em.f
+    Lf_dir = JSON.Parse("{}")
+    Lf_f = 0
+    Enquanto Lf_f < Lf_fs.length [
+        Se Lf_sel[Lf_f] == 1 [
+            Lf_fc = Lf_fs[Lf_f]
+            Lf_k = 0
+            Enquanto Lf_k < Lf_fc.length [
+                Lf_k2 = Lf_k + 1
+                Se Lf_k2 >= Lf_fc.length [ Lf_k2 = 0 ]
+                JSON.Definir(Lf_dir, EmChaveDir(Lf_fc[Lf_k], Lf_fc[Lf_k2]), 1)
+                Lf_k = Lf_k + 1
+            ]
+        ]
+        Lf_f = Lf_f + 1
+    ]
+    Lf_nv = Lf_em.v.length / 3
+    Lf_prox = EmZeros(Lf_nv)
+    Lf_ini = []
+    Lf_f = 0
+    Enquanto Lf_f < Lf_fs.length [
+        Se Lf_sel[Lf_f] == 1 [
+            Lf_fc = Lf_fs[Lf_f]
+            Lf_k = 0
+            Enquanto Lf_k < Lf_fc.length [
+                Lf_k2 = Lf_k + 1
+                Se Lf_k2 >= Lf_fc.length [ Lf_k2 = 0 ]
+                Lf_a = Lf_fc[Lf_k]
+                Lf_b = Lf_fc[Lf_k2]
+                Se Lf_dir[EmChaveDir(Lf_b, Lf_a)] == null [
+                    DefIdx(Lf_prox, Lf_a, Lf_b + 1)
+                    Adicionar(Lf_ini, Lf_a)
+                ]
+                Lf_k = Lf_k + 1
+            ]
+        ]
+        Lf_f = Lf_f + 1
+    ]
+    Lf_usado = EmZeros(Lf_nv)
+    Lf_loops = []
+    Lf_i = 0
+    Enquanto Lf_i < Lf_ini.length [
+        Lf_s = Lf_ini[Lf_i]
+        Se Lf_usado[Lf_s] == 0 [
+            Lf_lp = []
+            Lf_c = Lf_s
+            Lf_ok = true
+            Enquanto Lf_ok [
+                DefIdx(Lf_usado, Lf_c, 1)
+                Adicionar(Lf_lp, Lf_c)
+                Lf_nx = Lf_prox[Lf_c] - 1
+                Lf_ok = false
+                Se Lf_nx >= 0 [
+                    Se Lf_nx != Lf_s [
+                        Se Lf_usado[Lf_nx] == 0 [
+                            Lf_c = Lf_nx
+                            Lf_ok = true
+                        ]
+                    ]
+                ]
+            ]
+            Adicionar(Lf_loops, Lf_lp)
+        ]
+        Lf_i = Lf_i + 1
+    ]
+    Y = Lf_loops
+]
+
+# Cria as faces de ligacao entre dois loops (cada um no sentido de percurso da face removida).
+Função EmPonteLoops(Pl_em, Pl_A, Pl_B) [
+    Pl_n = Pl_A.length
+    Pl_melhor = 0
+    Pl_md = 999999999
+    Pl_off = 0
+    Enquanto Pl_off < Pl_n [
+        Pl_s = 0
+        Pl_i = 0
+        Enquanto Pl_i < Pl_n [
+            Pl_bi = (Pl_off + Pl_n - Pl_i) % Pl_n
+            Pl_pa = Pl_A[Pl_i] * 3
+            Pl_pb = Pl_B[Pl_bi] * 3
+            Pl_dx = Pl_em.v[Pl_pa] - Pl_em.v[Pl_pb]
+            Pl_dy = Pl_em.v[Pl_pa + 1] - Pl_em.v[Pl_pb + 1]
+            Pl_dz = Pl_em.v[Pl_pa + 2] - Pl_em.v[Pl_pb + 2]
+            Pl_s = Pl_s + Pl_dx * Pl_dx + Pl_dy * Pl_dy + Pl_dz * Pl_dz
+            Pl_i = Pl_i + 1
+        ]
+        Se Pl_s < Pl_md [
+            Pl_md = Pl_s
+            Pl_melhor = Pl_off
+        ]
+        Pl_off = Pl_off + 1
+    ]
+    Pl_i = 0
+    Enquanto Pl_i < Pl_n [
+        Pl_i2 = (Pl_i + 1) % Pl_n
+        Pl_b0 = Pl_B[(Pl_melhor + Pl_n - Pl_i) % Pl_n]
+        Pl_b1 = Pl_B[(Pl_melhor + Pl_n - Pl_i2) % Pl_n]
+        Adicionar(Pl_em.f, [Pl_A[Pl_i], Pl_A[Pl_i2], Pl_b1, Pl_b0])
+        Pl_i = Pl_i + 1
+    ]
+    Y = Pl_n
+]
+
+# Bridge entre as faces selecionadas (EmSelF): remove as faces e liga os dois loops de borda.
+# Retorna "" se ok, senao a mensagem de erro.
+Função EmBridgeFaces(Bf_em) [
+    Bf_msg = ""
+    Bf_nf = EmContar(EmSelF)
+    Se Bf_nf < 2 [ Bf_msg = "Bridge: selecione 2 faces (modo Face) ou 2 loops de aresta" ]
+    Se Bf_nf >= 2 [
+        Bf_loops = EmLoopsDeFaces(Bf_em, EmSelF)
+        Se Bf_loops.length != 2 [
+            Bf_msg = "Bridge: a selecao precisa formar exatamente 2 loops (achou " + JSON.Stringify(Bf_loops.length) + ")"
+        ] Senao [
+            Se Bf_loops[0].length != Bf_loops[1].length [
+                Bf_msg = "Bridge: os dois loops precisam ter o mesmo numero de vertices"
+            ] Senao [
+                Bf_nfs = []
+                Bf_f = 0
+                Enquanto Bf_f < Bf_em.f.length [
+                    Se EmSelF[Bf_f] == 0 [ Adicionar(Bf_nfs, Bf_em.f[Bf_f]) ]
+                    Bf_f = Bf_f + 1
+                ]
+                Bf_ini = Bf_nfs.length
+                Bf_em.f = Bf_nfs
+                EmPonteLoops(Bf_em, Bf_loops[0], Bf_loops[1])
+                EmCompactar(Bf_em)
+            ]
+        ]
+    ]
+    Y = Bf_msg
+]
+
+# Bridge entre dois loops de aresta selecionados (EmSelE) que sejam bordas abertas (1 face por aresta).
+Função EmBridgeArestas(Be_em) [
+    Be_msg = ""
+    Be_ne = EmEd.length / 2
+    Be_nv = Be_em.v.length / 3
+    Be_adj = []
+    Be_k = 0
+    Enquanto Be_k < Be_nv [
+        Adicionar(Be_adj, [])
+        Be_k = Be_k + 1
+    ]
+    Be_cnt = 0
+    Be_i = 0
+    Enquanto Be_i < Be_ne [
+        Se EmSelE[Be_i] == 1 [
+            Be_cnt = Be_cnt + 1
+            Se EmEdF[Be_i * 2 + 1] >= 0 [ Be_msg = "Bridge de arestas: use loops de borda aberta (sem 2 faces por aresta) ou selecione 2 faces" ]
+            Adicionar(Be_adj[EmEd[Be_i * 2]], EmEd[Be_i * 2 + 1])
+            Adicionar(Be_adj[EmEd[Be_i * 2 + 1]], EmEd[Be_i * 2])
+        ]
+        Be_i = Be_i + 1
+    ]
+    Se Be_cnt < 6 [ Be_msg = "Bridge: selecione 2 loops de aresta (modo Aresta)" ]
+    Se Be_msg == "" [
+        Be_usado = EmZeros(Be_nv)
+        Be_loops = []
+        Be_v = 0
+        Enquanto Be_v < Be_nv [
+            Se Be_adj[Be_v].length == 2 [
+                Se Be_usado[Be_v] == 0 [
+                    Be_lp = []
+                    Be_c = Be_v
+                    Be_ant = 0 - 1
+                    Be_ok = true
+                    Enquanto Be_ok [
+                        DefIdx(Be_usado, Be_c, 1)
+                        Adicionar(Be_lp, Be_c)
+                        Be_nx = Be_adj[Be_c][0]
+                        Se Be_nx == Be_ant [ Be_nx = Be_adj[Be_c][1] ]
+                        Be_ok = false
+                        Se Be_adj[Be_nx].length == 2 [
+                            Se Be_usado[Be_nx] == 0 [
+                                Be_ant = Be_c
+                                Be_c = Be_nx
+                                Be_ok = true
+                            ]
+                        ]
+                    ]
+                    Adicionar(Be_loops, Be_lp)
+                ]
+            ]
+            Be_v = Be_v + 1
+        ]
+        Se Be_loops.length != 2 [
+            Be_msg = "Bridge: a selecao precisa formar exatamente 2 loops fechados (achou " + JSON.Stringify(Be_loops.length) + ")"
+        ] Senao [
+            Se Be_loops[0].length != Be_loops[1].length [
+                Be_msg = "Bridge: os dois loops precisam ter o mesmo numero de vertices"
+            ] Senao [
+                # orienta cada loop no sentido da face que usa a primeira aresta
+                Be_la = EmOrientarLoop(Be_em, Be_loops[0])
+                Be_lb = EmOrientarLoop(Be_em, Be_loops[1])
+                EmPonteLoops(Be_em, Be_la, Be_lb)
+            ]
+        ]
+    ]
+    Y = Be_msg
+]
+
+# Inverte o loop se a face dona da primeira aresta a percorre no sentido oposto.
+Função EmOrientarLoop(Ol_em, Ol_lp) [
+    Ol_a = Ol_lp[0]
+    Ol_b = Ol_lp[1]
+    Ol_rev = false
+    Ol_fs = Ol_em.f
+    Ol_f = 0
+    Enquanto Ol_f < Ol_fs.length [
+        Ol_fc = Ol_fs[Ol_f]
+        Ol_k = 0
+        Enquanto Ol_k < Ol_fc.length [
+            Ol_k2 = Ol_k + 1
+            Se Ol_k2 >= Ol_fc.length [ Ol_k2 = 0 ]
+            Se Ol_fc[Ol_k] == Ol_b [
+                Se Ol_fc[Ol_k2] == Ol_a [ Ol_rev = true ]
+            ]
+            Ol_k = Ol_k + 1
+        ]
+        Ol_f = Ol_f + 1
+    ]
+    Ol_r = []
+    Se Ol_rev [
+        Ol_i = Ol_lp.length - 1
+        Enquanto Ol_i >= 0 [
+            Adicionar(Ol_r, Ol_lp[Ol_i])
+            Ol_i = Ol_i - 1
+        ]
+    ] Senao [
+        Ol_i = 0
+        Enquanto Ol_i < Ol_lp.length [
+            Adicionar(Ol_r, Ol_lp[Ol_i])
+            Ol_i = Ol_i + 1
+        ]
+    ]
+    Y = Ol_r
+]
+
+
+# ======================================================================
+# Interface da edicao de malha: cache de tela, selecao, desenho, operacoes
+# ======================================================================
+
+Função EmSuportado(Su_t) [
+    Y = false
+    Se Su_t == "cubo" [ Y = true ]
+    Se Su_t == "plano" [ Y = true ]
+    Se Su_t == "retangulo" [ Y = true ]
+    Se Su_t == "cilindro" [ Y = true ]
+]
+
+Função EmAtivo() [
+    Y = false
+    Se ModoEdicao [
+        Se EmObj >= 0 [
+            Se EmObj < Cena.length [
+                Se EmObj == Selecionado [
+                    Se Cena[EmObj].em != null [ Y = true ]
+                ]
+            ]
+        ]
+    ]
+]
+
+# (Re)cria a malha 3D propria do objeto a partir de O.em.
+Função EmReconstruir(Rc_o) [
+    Se Rc_o.em_malha != null [
+        Se Rc_o.em_malha > 0 [ Graphics.MalhaDestruir(Rc_o.em_malha) ]
+    ]
+    Rc_idx = []
+    Rc_fs = Rc_o.em.f
+    Rc_f = 0
+    Enquanto Rc_f < Rc_fs.length [
+        Rc_fc = Rc_fs[Rc_f]
+        Rc_k = 1
+        Enquanto Rc_k + 1 < Rc_fc.length [
+            Adicionar(Rc_idx, Rc_fc[0])
+            Adicionar(Rc_idx, Rc_fc[Rc_k])
+            Adicionar(Rc_idx, Rc_fc[Rc_k + 1])
+            Rc_k = Rc_k + 1
+        ]
+        Rc_f = Rc_f + 1
+    ]
+    Rc_id = Graphics.MalhaCriar(Rc_o.em.v, Rc_idx, "#cccccc")
+    Rc_o.em_malha = Rc_id
+    Rc_o.malha_id = Rc_id
+    Y = Rc_id
+]
+
+Função EmLiberarCena() [
+    Lb_i = 0
+    Enquanto Lb_i < Cena.length [
+        Se Cena[Lb_i].em_malha != null [
+            Se Cena[Lb_i].em_malha > 0 [ Graphics.MalhaDestruir(Cena[Lb_i].em_malha) ]
+        ]
+        Lb_i = Lb_i + 1
+    ]
+    Y = 0
+]
+
+Função EmRecriarCena() [
+    Rr_i = 0
+    Enquanto Rr_i < Cena.length [
+        Rr_o = Cena[Rr_i]
+        Se Rr_o.em != null [
+            Rr_o.em_malha = 0
+            EmReconstruir(Rr_o)
+        ]
+        Rr_i = Rr_i + 1
+    ]
+    EmUltimoSel = 0 - 2
+    Y = 0
+]
+
+# Copia a malha editavel de A para B (B ganha malha propria).
+Função EmClonarDe(Cd_a, Cd_b) [
+    Se Cd_a.em != null [
+        Cd_b.em = JSON.Parse(JSON.Stringify(Cd_a.em))
+        Cd_b.em_malha = 0
+        EmReconstruir(Cd_b)
+    ]
+    Y = 0
+]
+
+Função EmFixarClone(Fx_o) [
+    Se Fx_o.em != null [
+        Fx_o.em_malha = 0
+        EmReconstruir(Fx_o)
+    ]
+    Y = 0
+]
+
+Função EmPrepararSelecionado() [
+    EmUltimoSel = Selecionado
+    EmObj = 0 - 1
+    Se Selecionado >= 0 [
+        Se Selecionado < Cena.length [
+            Pr_o = Cena[Selecionado]
+            Se Pr_o.em == null [
+                Pr_em = null
+                Se Pr_o.tipo == "cubo" [
+                    Pr_r = 1
+                    Se Pr_o.cortes != null [
+                        Se Pr_o.cortes > 0 [ Pr_r = Pr_o.cortes + 1 ]
+                    ]
+                    Pr_em = EmCriarCaixa(Pr_r)
+                ]
+                Se Pr_o.tipo == "plano" [ Pr_em = EmCriarPlano(1.0, 1.0) ]
+                Se Pr_o.tipo == "retangulo" [ Pr_em = EmCriarPlano(1.6, 1.0) ]
+                Se Pr_o.tipo == "cilindro" [ Pr_em = EmCriarCilindro(24) ]
+                Se Pr_em != null [
+                    Pr_o.em = Pr_em
+                    Pr_o.em_malha = 0
+                    EmReconstruir(Pr_o)
+                ]
+            ]
+            Se Pr_o.em != null [
+                EmObj = Selecionado
+                EmConstruirArestas(Pr_o.em)
+                EmSelLimpar(Pr_o.em)
+            ] Senao [
+                Se Pr_o.tipo != "luz" [
+                    Mensagem("Edicao de malha: use cubo, plano, retangulo ou cilindro")
+                ]
+            ]
+        ]
+    ]
+    Y = 0
+]
+
+Função EmVerificar() [
+    Se ModoEdicao [
+        Se Selecionado != EmUltimoSel [ EmPrepararSelecionado() ]
+    ]
+    Y = 0
+]
+
+Função EmCiclarSub() [
+    Se ModoEditSub == "vertice" [ ModoEditSub = "aresta" ] Senao [
+        Se ModoEditSub == "aresta" [ ModoEditSub = "face" ] Senao [ ModoEditSub = "vertice" ]
+    ]
+    Mensagem("Selecao: " + ModoEditSub)
+    Y = 0
+]
+
+Função EmDefinirSub(Ds_m) [
+    Se ModoEdicao == false [
+        Se Selecionado >= 0 [ AlternarModoEdicao() ] Senao [ Mensagem("Selecione um objeto primeiro") ]
+    ]
+    ModoEditSub = Ds_m
+    Mensagem("Selecao de " + Ds_m + " ativa - clique no objeto")
+    Y = 0
+]
+
+Função EmDescartarHistorico() [
+    Se HistDesfazer.length > 0 [
+        HistDesfazer = RemoverIndice(HistDesfazer, HistDesfazer.length - 1)
+    ]
+    Y = 0
+]
+
+# Objeto local -> mundo (t = 1 inclui a translacao).
+Função EmParaMundo(Pm_o, Pm_x, Pm_y, Pm_z, Pm_t) [
+    Pm_ax = Pm_x * Pm_o.sx
+    Pm_ay = Pm_y * Pm_o.sy
+    Pm_az = Pm_z * Pm_o.sz
+    Pm_cx = NgCos(Pm_o.rx)
+    Pm_sx = NgSin(Pm_o.rx)
+    Pm_cy = NgCos(Pm_o.ry)
+    Pm_sy = NgSin(Pm_o.ry)
+    Pm_cz = NgCos(Pm_o.rz)
+    Pm_sz = NgSin(Pm_o.rz)
+    Pm_y1 = Pm_ay * Pm_cx - Pm_az * Pm_sx
+    Pm_z1 = Pm_ay * Pm_sx + Pm_az * Pm_cx
+    Pm_x2 = Pm_ax * Pm_cy + Pm_z1 * Pm_sy
+    Pm_z2 = Pm_z1 * Pm_cy - Pm_ax * Pm_sy
+    Pm_r = JSON.Parse("{}")
+    Pm_r.x = Pm_x2 * Pm_cz - Pm_y1 * Pm_sz
+    Pm_r.y = Pm_x2 * Pm_sz + Pm_y1 * Pm_cz
+    Pm_r.z = Pm_z2
+    Se Pm_t == 1 [
+        Pm_r.x = Pm_r.x + Pm_o.x
+        Pm_r.y = Pm_r.y + Pm_o.y
+        Pm_r.z = Pm_r.z + Pm_o.z
+    ]
+    Y = Pm_r
+]
+
+# Atualiza coordenadas de mundo/tela e visibilidade (frente/verso) de vertices, arestas e faces.
+Função EmAtualizarCache(Ac_o, Ac_larg, Ac_alt) [
+    Ac_v = Ac_o.em.v
+    Ac_n = Ac_v.length / 3
+    EmW = []
+    EmP = []
+    Ac_cx = NgCos(Ac_o.rx)
+    Ac_sx = NgSin(Ac_o.rx)
+    Ac_cy = NgCos(Ac_o.ry)
+    Ac_sy = NgSin(Ac_o.ry)
+    Ac_cz = NgCos(Ac_o.rz)
+    Ac_sz = NgSin(Ac_o.rz)
+    Ac_i = 0
+    Enquanto Ac_i < Ac_n [
+        Ac_ax = Ac_v[Ac_i * 3] * Ac_o.sx
+        Ac_ay = Ac_v[Ac_i * 3 + 1] * Ac_o.sy
+        Ac_az = Ac_v[Ac_i * 3 + 2] * Ac_o.sz
+        Ac_y1 = Ac_ay * Ac_cx - Ac_az * Ac_sx
+        Ac_z1 = Ac_ay * Ac_sx + Ac_az * Ac_cx
+        Ac_x2 = Ac_ax * Ac_cy + Ac_z1 * Ac_sy
+        Ac_z2 = Ac_z1 * Ac_cy - Ac_ax * Ac_sy
+        Ac_wx = Ac_x2 * Ac_cz - Ac_y1 * Ac_sz + Ac_o.x
+        Ac_wy = Ac_x2 * Ac_sz + Ac_y1 * Ac_cz + Ac_o.y
+        Ac_wz = Ac_z2 + Ac_o.z
+        Adicionar(EmW, Ac_wx)
+        Adicionar(EmW, Ac_wy)
+        Adicionar(EmW, Ac_wz)
+        Ac_t = TelaDe(Ac_wx, Ac_wy, Ac_wz, Cam, Ac_larg, Ac_alt)
+        Adicionar(EmP, Ac_t.x)
+        Adicionar(EmP, Ac_t.y)
+        Se Ac_t.ok [ Adicionar(EmP, 1) ] Senao [ Adicionar(EmP, 0) ]
+        Ac_i = Ac_i + 1
+    ]
+    Ac_fs = Ac_o.em.f
+    EmFrente = []
+    Ac_f = 0
+    Enquanto Ac_f < Ac_fs.length [
+        Ac_nn = EmNormalFace(EmW, Ac_fs[Ac_f])
+        Ac_d = Ac_nn.nx * (Cam.ox - Ac_nn.cx) + Ac_nn.ny * (Cam.oy - Ac_nn.cy) + Ac_nn.nz * (Cam.oz - Ac_nn.cz)
+        Se Ac_d > 0 [ Adicionar(EmFrente, 1) ] Senao [ Adicionar(EmFrente, 0) ]
+        Ac_f = Ac_f + 1
+    ]
+    EmVisE = []
+    EmVisV = EmZeros(Ac_n)
+    Ac_ne = EmEd.length / 2
+    Ac_e = 0
+    Enquanto Ac_e < Ac_ne [
+        Ac_vis = 0
+        Ac_f1 = EmEdF[Ac_e * 2]
+        Ac_f2 = EmEdF[Ac_e * 2 + 1]
+        Se Ac_f1 >= 0 [ Se EmFrente[Ac_f1] == 1 [ Ac_vis = 1 ] ]
+        Se Ac_f2 >= 0 [ Se EmFrente[Ac_f2] == 1 [ Ac_vis = 1 ] ]
+        Se Ac_vis == 1 [
+            Se EmP[EmEd[Ac_e * 2] * 3 + 2] == 0 [ Ac_vis = 0 ]
+            Se EmP[EmEd[Ac_e * 2 + 1] * 3 + 2] == 0 [ Ac_vis = 0 ]
+        ]
+        Adicionar(EmVisE, Ac_vis)
+        Se Ac_vis == 1 [
+            DefIdx(EmVisV, EmEd[Ac_e * 2], 1)
+            DefIdx(EmVisV, EmEd[Ac_e * 2 + 1], 1)
+        ]
+        Ac_e = Ac_e + 1
+    ]
+    Y = 0
+]
+
+# Interseccao raio x triangulo (Moller-Trumbore) usando EmW; devolve t ou -1.
+Função EmRaioTri(Rt_r, Rt_a, Rt_b, Rt_c) [
+    Rt_pa = Rt_a * 3
+    Rt_pb = Rt_b * 3
+    Rt_pc = Rt_c * 3
+    Rt_e1x = EmW[Rt_pb] - EmW[Rt_pa]
+    Rt_e1y = EmW[Rt_pb + 1] - EmW[Rt_pa + 1]
+    Rt_e1z = EmW[Rt_pb + 2] - EmW[Rt_pa + 2]
+    Rt_e2x = EmW[Rt_pc] - EmW[Rt_pa]
+    Rt_e2y = EmW[Rt_pc + 1] - EmW[Rt_pa + 1]
+    Rt_e2z = EmW[Rt_pc + 2] - EmW[Rt_pa + 2]
+    Rt_px = Rt_r.dy * Rt_e2z - Rt_r.dz * Rt_e2y
+    Rt_py = Rt_r.dz * Rt_e2x - Rt_r.dx * Rt_e2z
+    Rt_pz = Rt_r.dx * Rt_e2y - Rt_r.dy * Rt_e2x
+    Rt_det = Rt_e1x * Rt_px + Rt_e1y * Rt_py + Rt_e1z * Rt_pz
+    Rt_res = 0 - 1
+    Se AbsNum(Rt_det) > 0.0000001 [
+        Rt_tx = Rt_r.ox - EmW[Rt_pa]
+        Rt_ty = Rt_r.oy - EmW[Rt_pa + 1]
+        Rt_tz = Rt_r.oz - EmW[Rt_pa + 2]
+        Rt_u = (Rt_tx * Rt_px + Rt_ty * Rt_py + Rt_tz * Rt_pz) / Rt_det
+        Se Rt_u >= 0 [
+            Se Rt_u <= 1 [
+                Rt_qx = Rt_ty * Rt_e1z - Rt_tz * Rt_e1y
+                Rt_qy = Rt_tz * Rt_e1x - Rt_tx * Rt_e1z
+                Rt_qz = Rt_tx * Rt_e1y - Rt_ty * Rt_e1x
+                Rt_vv = (Rt_r.dx * Rt_qx + Rt_r.dy * Rt_qy + Rt_r.dz * Rt_qz) / Rt_det
+                Se Rt_vv >= 0 [
+                    Se Rt_u + Rt_vv <= 1 [
+                        Rt_res = (Rt_e2x * Rt_qx + Rt_e2y * Rt_qy + Rt_e2z * Rt_qz) / Rt_det
+                    ]
+                ]
+            ]
+        ]
+    ]
+    Y = Rt_res
+]
+
+# Clique na viewport em modo edicao: seleciona vertice/aresta/face conforme o modo.
+Função EmClicar(Cl_mx, Cl_my, Cl_shift, Cl_ray) [
+    Cl_o = Cena[EmObj]
+    Cl_em = Cl_o.em
+    Cl_ach = 0 - 1
+    Se ModoEditSub == "vertice" [
+        Cl_md = 14
+        Cl_i = 0
+        Enquanto Cl_i < Cl_em.v.length / 3 [
+            Se EmVisV[Cl_i] == 1 [
+                Cl_dx = EmP[Cl_i * 3] - Cl_mx
+                Cl_dy = EmP[Cl_i * 3 + 1] - Cl_my
+                Cl_d = Math.Sqrt(Cl_dx * Cl_dx + Cl_dy * Cl_dy)
+                Se Cl_d < Cl_md [
+                    Cl_md = Cl_d
+                    Cl_ach = Cl_i
+                ]
+            ]
+            Cl_i = Cl_i + 1
+        ]
+        Se Cl_shift == false [ EmSelV = EmZeros(Cl_em.v.length / 3) ]
+        Se Cl_ach >= 0 [
+            Se Cl_shift [ DefIdx(EmSelV, Cl_ach, 1 - EmSelV[Cl_ach]) ] Senao [ DefIdx(EmSelV, Cl_ach, 1) ]
+        ]
+        EmFlushDeV(Cl_em)
+    ]
+    Se ModoEditSub == "aresta" [
+        Cl_md = 10
+        Cl_e = 0
+        Enquanto Cl_e < EmEd.length / 2 [
+            Se EmVisE[Cl_e] == 1 [
+                Cl_a = EmEd[Cl_e * 2] * 3
+                Cl_b = EmEd[Cl_e * 2 + 1] * 3
+                Cl_d = DistSeg(Cl_mx, Cl_my, EmP[Cl_a], EmP[Cl_a + 1], EmP[Cl_b], EmP[Cl_b + 1])
+                Se Cl_d < Cl_md [
+                    Cl_md = Cl_d
+                    Cl_ach = Cl_e
+                ]
+            ]
+            Cl_e = Cl_e + 1
+        ]
+        Se Cl_shift == false [ EmSelE = EmZeros(EmEd.length / 2) ]
+        Se Cl_ach >= 0 [
+            Se Cl_shift [ DefIdx(EmSelE, Cl_ach, 1 - EmSelE[Cl_ach]) ] Senao [ DefIdx(EmSelE, Cl_ach, 1) ]
+        ]
+        EmFlushDeE(Cl_em)
+    ]
+    Se ModoEditSub == "face" [
+        Cl_mt = 999999999
+        Cl_f = 0
+        Enquanto Cl_f < Cl_em.f.length [
+            Se EmFrente[Cl_f] == 1 [
+                Cl_fc = Cl_em.f[Cl_f]
+                Cl_k = 1
+                Enquanto Cl_k + 1 < Cl_fc.length [
+                    Cl_t = EmRaioTri(Cl_ray, Cl_fc[0], Cl_fc[Cl_k], Cl_fc[Cl_k + 1])
+                    Se Cl_t > 0 [
+                        Se Cl_t < Cl_mt [
+                            Cl_mt = Cl_t
+                            Cl_ach = Cl_f
+                        ]
+                    ]
+                    Cl_k = Cl_k + 1
+                ]
+            ]
+            Cl_f = Cl_f + 1
+        ]
+        Se Cl_shift == false [ EmSelF = EmZeros(Cl_em.f.length) ]
+        Se Cl_ach >= 0 [
+            Se Cl_shift [ DefIdx(EmSelF, Cl_ach, 1 - EmSelF[Cl_ach]) ] Senao [ DefIdx(EmSelF, Cl_ach, 1) ]
+        ]
+        EmFlushDeF(Cl_em)
+    ]
+    Y = Cl_ach
+]
+
+# ----------------------------- Desenho -------------------------------
+
+Função EmDesenhar(Ds_larg, Ds_alt) [
+    Ds_o = Cena[EmObj]
+    Ds_em = Ds_o.em
+    EmAtualizarCache(Ds_o, Ds_larg, Ds_alt)
+    Graphics.Modo2D()
+    # faces selecionadas (preenchidas)
+    Ds_f = 0
+    Enquanto Ds_f < Ds_em.f.length [
+        Se EmSelF[Ds_f] == 1 [
+            Se EmFrente[Ds_f] == 1 [
+                Ds_fc = Ds_em.f[Ds_f]
+                Ds_ok = 1
+                Ds_k = 0
+                Enquanto Ds_k < Ds_fc.length [
+                    Se EmP[Ds_fc[Ds_k] * 3 + 2] == 0 [ Ds_ok = 0 ]
+                    Ds_k = Ds_k + 1
+                ]
+                Se Ds_ok == 1 [
+                    Ds_a = Ds_fc[0] * 3
+                    Ds_k = 1
+                    Enquanto Ds_k + 1 < Ds_fc.length [
+                        Ds_b = Ds_fc[Ds_k] * 3
+                        Ds_c = Ds_fc[Ds_k + 1] * 3
+                        Graphics.Triangulo(EmP[Ds_a], EmP[Ds_a + 1], EmP[Ds_b], EmP[Ds_b + 1], EmP[Ds_c], EmP[Ds_c + 1], "#ff8c0070", true)
+                        Ds_k = Ds_k + 1
+                    ]
+                ]
+            ]
+        ]
+        Ds_f = Ds_f + 1
+    ]
+    # arestas
+    Ds_e = 0
+    Enquanto Ds_e < EmEd.length / 2 [
+        Se EmVisE[Ds_e] == 1 [
+            Ds_a = EmEd[Ds_e * 2] * 3
+            Ds_b = EmEd[Ds_e * 2 + 1] * 3
+            Ds_cor = "#202020"
+            Se EmSelE[Ds_e] == 1 [ Ds_cor = "#ffb000" ]
+            Graphics.Linha(EmP[Ds_a], EmP[Ds_a + 1], EmP[Ds_b], EmP[Ds_b + 1], Ds_cor)
+        ]
+        Ds_e = Ds_e + 1
+    ]
+    # vertices (modo vertice) ou centros de face (modo face)
+    Se ModoEditSub == "vertice" [
+        Ds_i = 0
+        Enquanto Ds_i < Ds_em.v.length / 3 [
+            Se EmVisV[Ds_i] == 1 [
+                Ds_cor = "#000000"
+                Se EmSelV[Ds_i] == 1 [ Ds_cor = "#ffb000" ]
+                Graphics.Retangulo(EmP[Ds_i * 3] - 3, EmP[Ds_i * 3 + 1] - 3, 7, 7, Ds_cor, true)
+            ]
+            Ds_i = Ds_i + 1
+        ]
+    ]
+    Se ModoEditSub == "face" [
+        Ds_f = 0
+        Enquanto Ds_f < Ds_em.f.length [
+            Se EmFrente[Ds_f] == 1 [
+                Ds_nn = EmNormalFace(EmW, Ds_em.f[Ds_f])
+                Ds_t = TelaDe(Ds_nn.cx, Ds_nn.cy, Ds_nn.cz, Cam, Ds_larg, Ds_alt)
+                Se Ds_t.ok [
+                    Ds_cor = "#000000"
+                    Se EmSelF[Ds_f] == 1 [ Ds_cor = "#ffb000" ]
+                    Graphics.Retangulo(Ds_t.x - 2, Ds_t.y - 2, 5, 5, Ds_cor, true)
+                ]
+            ]
+            Ds_f = Ds_f + 1
+        ]
+    ]
+    Graphics.Texto(InspW + 10, 56, "EDICAO  " + ModoEditSub + "   (V alterna)", "#ffb000", 1)
+    Se LcAtivo [ EmDesenharLoopCut(Ds_larg, Ds_alt) ]
+    Y = 0
+]
+
+# ----------------------------- Loop cut (Ctrl+R) ---------------------
+
+Função IniciarLoopCut() [
+    Se ModoEdicao == false [
+        Se Selecionado >= 0 [ AlternarModoEdicao() ]
+    ]
+    Se EmAtivo() == false [
+        Mensagem("Loop cut: selecione um cubo, plano ou cilindro")
+    ] Senao [
+        LcAtivo = true
+        LcN = 1
+        LcEdge = 0 - 1
+        LcEdgeAnt = 0 - 2
+        LcAnel = []
+        Mensagem("Loop cut: mouse numa aresta, roda = cortes, clique confirma, Esc cancela")
+    ]
+    Y = 0
+]
+
+Função LcAjustar(La_d) [
+    LcN = LcN + La_d
+    Se LcN < 1 [ LcN = 1 ]
+    Se LcN > 10 [ LcN = 10 ]
+    Y = 0
+]
+
+Função EmDesenharLoopCut(Lc_larg, Lc_alt) [
+    Lc_o = Cena[EmObj]
+    Lc_em = Lc_o.em
+    # aresta visivel mais proxima do mouse
+    Lc_md = 24
+    Lc_ach = 0 - 1
+    Lc_e = 0
+    Enquanto Lc_e < EmEd.length / 2 [
+        Se EmVisE[Lc_e] == 1 [
+            Lc_a = EmEd[Lc_e * 2] * 3
+            Lc_b = EmEd[Lc_e * 2 + 1] * 3
+            Lc_d = DistSeg(MX, MY, EmP[Lc_a], EmP[Lc_a + 1], EmP[Lc_b], EmP[Lc_b + 1])
+            Se Lc_d < Lc_md [
+                Lc_md = Lc_d
+                Lc_ach = Lc_e
+            ]
+        ]
+        Lc_e = Lc_e + 1
+    ]
+    LcEdge = Lc_ach
+    Se LcEdge != LcEdgeAnt [
+        LcEdgeAnt = LcEdge
+        LcAnel = []
+        Se LcEdge >= 0 [
+            Lc_ea = EmEd[LcEdge * 2]
+            Lc_eb = EmEd[LcEdge * 2 + 1]
+            Lc_g = 0
+            Enquanto Lc_g < 2 [
+                Lc_f = EmEdF[LcEdge * 2 + Lc_g]
+                Se Lc_f >= 0 [
+                    Se LcAnel.length == 0 [
+                        Lc_fc = Lc_em.f[Lc_f]
+                        Se Lc_fc.length == 4 [
+                            Lc_i = 0
+                            Enquanto Lc_i < 4 [
+                                Lc_n = (Lc_i + 1) % 4
+                                Se Lc_fc[Lc_i] == Lc_ea [
+                                    Se Lc_fc[Lc_n] == Lc_eb [ LcAnel = EmAnelDe(Lc_em, Lc_f, Lc_i) ]
+                                ]
+                                Se Lc_fc[Lc_i] == Lc_eb [
+                                    Se Lc_fc[Lc_n] == Lc_ea [ LcAnel = EmAnelDe(Lc_em, Lc_f, Lc_i) ]
+                                ]
+                                Lc_i = Lc_i + 1
+                            ]
+                        ]
+                    ]
+                ]
+                Lc_g = Lc_g + 1
+            ]
+        ]
+    ]
+    # previa amarela do(s) corte(s)
+    Lc_r = 0
+    Enquanto Lc_r < LcAnel.length [
+        Lc_fc = Lc_em.f[LcAnel[Lc_r]]
+        Lc_i = LcAnel[Lc_r + 1]
+        Lc_a0 = Lc_fc[Lc_i] * 3
+        Lc_a1 = Lc_fc[(Lc_i + 1) % 4] * 3
+        Lc_b0 = Lc_fc[(Lc_i + 3) % 4] * 3
+        Lc_b1 = Lc_fc[(Lc_i + 2) % 4] * 3
+        Lc_j = 1
+        Enquanto Lc_j <= LcN [
+            Lc_t = Lc_j / (LcN + 1)
+            Lc_p = TelaDe(EmW[Lc_a0] + (EmW[Lc_a1] - EmW[Lc_a0]) * Lc_t, EmW[Lc_a0 + 1] + (EmW[Lc_a1 + 1] - EmW[Lc_a0 + 1]) * Lc_t, EmW[Lc_a0 + 2] + (EmW[Lc_a1 + 2] - EmW[Lc_a0 + 2]) * Lc_t, Cam, Lc_larg, Lc_alt)
+            Lc_q = TelaDe(EmW[Lc_b0] + (EmW[Lc_b1] - EmW[Lc_b0]) * Lc_t, EmW[Lc_b0 + 1] + (EmW[Lc_b1 + 1] - EmW[Lc_b0 + 1]) * Lc_t, EmW[Lc_b0 + 2] + (EmW[Lc_b1 + 2] - EmW[Lc_b0 + 2]) * Lc_t, Cam, Lc_larg, Lc_alt)
+            Se Lc_p.ok [
+                Se Lc_q.ok [ Graphics.Linha(Lc_p.x, Lc_p.y, Lc_q.x, Lc_q.y, "#ffdd55") ]
+            ]
+            Lc_j = Lc_j + 1
+        ]
+        Lc_r = Lc_r + 2
+    ]
+    Graphics.Texto(InspW + 10, 72, "LOOP CUT: " + JSON.Stringify(LcN) + " corte(s)  roda/setas ajustam  clique confirma  Esc cancela", "#ffdd55", 1)
+    Y = 0
+]
+
+Função LcConfirmar() [
+    Se LcAnel.length > 0 [
+        SalvarHistorico()
+        Cf_o = Cena[EmObj]
+        Cf_novos = EmCortar(Cf_o.em, LcAnel, LcN)
+        EmConstruirArestas(Cf_o.em)
+        EmSelLimpar(Cf_o.em)
+        Cf_i = 0
+        Enquanto Cf_i < Cf_novos.length [
+            DefIdx(EmSelV, Cf_novos[Cf_i], 1)
+            Cf_i = Cf_i + 1
+        ]
+        EmFlushDeV(Cf_o.em)
+        ModoEditSub = "aresta"
+        EmReconstruir(Cf_o)
+        Mensagem("Loop cut: " + JSON.Stringify(LcN) + " corte(s) aplicado(s)")
+    ] Senao [
+        Mensagem("Loop cut: passe o mouse sobre uma aresta de quadrilateros")
+    ]
+    LcAtivo = false
+    Y = 0
+]
+
+# ----------------------------- Extrudar / Chanfro --------------------
+
+Função EmIniciarOp(Io_tipo) [
+    Se EmAtivo() == false [
+        Mensagem("Entre no modo edicao (Tab) com cubo, plano, retangulo ou cilindro")
+    ] Senao [
+        Se ModalTipo != "" [
+            Mensagem("Termine a operacao atual (Enter confirma, Esc cancela)")
+        ] Senao [
+            Se EmContar(EmSelF) == 0 [
+                Se Io_tipo == "extrudar" [ Mensagem("Extrudar: selecione uma face (botao Selecionar Face)") ] Senao [ Mensagem("Chanfro: selecione face(s) - chanfra a borda da selecao") ]
+            ] Senao [
+                SalvarHistorico()
+                Io_o = Cena[EmObj]
+                Se Io_tipo == "extrudar" [ Io_msg = EmExtrudarTopo(Io_o.em) ] Senao [ Io_msg = EmChanfroTopo(Io_o.em) ]
+                Se Io_msg != "" [
+                    EmDescartarHistorico()
+                    Mensagem(Io_msg)
+                ] Senao [
+                    ModoEditSub = "face"
+                    ModalTipo = Io_tipo
+                    ModalMX = MX
+                    ModalMY = MY
+                    Io_cx = 0
+                    Io_cy = 0
+                    Io_cz = 0
+                    Io_k = 0
+                    Enquanto Io_k < EmOpIdx.length [
+                        Io_cx = Io_cx + EmOpBase[Io_k * 3]
+                        Io_cy = Io_cy + EmOpBase[Io_k * 3 + 1]
+                        Io_cz = Io_cz + EmOpBase[Io_k * 3 + 2]
+                        Io_k = Io_k + 1
+                    ]
+                    Io_cx = Io_cx / EmOpIdx.length
+                    Io_cy = Io_cy / EmOpIdx.length
+                    Io_cz = Io_cz / EmOpIdx.length
+                    Io_c0 = EmParaMundo(Io_o, Io_cx, Io_cy, Io_cz, 1)
+                    Io_c1 = EmParaMundo(Io_o, Io_cx + EmOpDir[0], Io_cy + EmOpDir[1], Io_cz + EmOpDir[2], 1)
+                    Io_s0 = TelaDe(Io_c0.x, Io_c0.y, Io_c0.z, Cam, Larg, Altura)
+                    Io_s1 = TelaDe(Io_c1.x, Io_c1.y, Io_c1.z, Cam, Larg, Altura)
+                    EmOpSvx = Io_s1.x - Io_s0.x
+                    EmOpSvy = Io_s1.y - Io_s0.y
+                    Se Io_s0.ok == false [ EmOpSvy = 0 - 40 ]
+                    Se Io_s1.ok == false [ EmOpSvy = 0 - 40 ]
+                    Se EmOpSvx * EmOpSvx + EmOpSvy * EmOpSvy < 4 [
+                        EmOpSvx = 0
+                        EmOpSvy = 0 - 40
+                    ]
+                    EmOpSv2 = EmOpSvx * EmOpSvx + EmOpSvy * EmOpSvy
+                    EmOpPar = 0
+                    EmReconstruir(Io_o)
+                    Se Io_tipo == "extrudar" [
+                        Mensagem("Extrudar: mova o mouse (Enter/clique confirma, Esc cancela)")
+                    ] Senao [
+                        Mensagem("Chanfro: mova o mouse horizontalmente (Enter/clique confirma, Esc cancela)")
+                    ]
+                ]
+            ]
+        ]
+    ]
+    Y = 0
+]
+
+Função EmModalAtualizar() [
+    Ma_o = Cena[EmObj]
+    Ma_p = 0
+    Se ModalTipo == "extrudar" [
+        Ma_p = ((MX - ModalMX) * EmOpSvx + (MY - ModalMY) * EmOpSvy) / EmOpSv2
+    ] Senao [
+        Ma_p = (MX - ModalMX) * 0.004
+        Se Ma_p < 0 [ Ma_p = 0 ]
+        Se Ma_p > EmOpMax [ Ma_p = EmOpMax ]
+    ]
+    Se AbsNum(Ma_p - EmOpPar) > 0.00001 [
+        EmOpAplicar(Ma_o.em, Ma_p)
+        EmReconstruir(Ma_o)
+    ]
+    Y = 0
+]
+
+Função EmCancelarOp() [
+    ModalTipo = ""
+    Desfazer()
+    EmUltimoSel = 0 - 2
+    Y = 0
+]
+
+# ----------------------------- Bridge loops --------------------------
+
+Função EmBridge() [
+    Se EmAtivo() == false [
+        Mensagem("Bridge: entre no modo edicao e selecione 2 faces")
+    ] Senao [
+        Br_o = Cena[EmObj]
+        SalvarHistorico()
+        Br_msg = ""
+        Se EmContar(EmSelF) >= 2 [
+            Br_msg = EmBridgeFaces(Br_o.em)
+        ] Senao [
+            Se EmContar(EmSelE) > 0 [
+                Br_msg = EmBridgeArestas(Br_o.em)
+            ] Senao [
+                Br_msg = "Bridge: selecione 2 faces (modo Face) ou 2 loops de aresta"
+            ]
+        ]
+        Se Br_msg != "" [
+            EmDescartarHistorico()
+            Mensagem(Br_msg)
+        ] Senao [
+            EmConstruirArestas(Br_o.em)
+            EmSelLimpar(Br_o.em)
+            EmReconstruir(Br_o)
+            Mensagem("Bridge loops aplicado")
+        ]
+    ]
+    Y = 0
+]
+
+# ----------------------------- Menu de modificadores (Ctrl+J) --------
+
+Função AbrirModif() [
+    ModifAberto = true
+    ModifSel = 0
+    ModifX = MX
+    ModifY = MY
+    CtxAberto = false
+    CtxMod = false
+    Y = 0
+]
+
+Função GeoModif(Gm_larg, Gm_alt) [
+    Gm_it = ItensModif()
+    Gm_g = JSON.Parse("{}")
+    Gm_g.w = 210
+    Gm_g.n = Gm_it.length
+    Gm_g.h = 26 + Gm_g.n * 22
+    Gm_x = ModifX
+    Se Gm_x + Gm_g.w > Gm_larg - 4 [ Gm_x = Gm_larg - Gm_g.w - 4 ]
+    Se Gm_x < 4 [ Gm_x = 4 ]
+    Gm_y = ModifY
+    Se Gm_y + Gm_g.h > Gm_alt - 4 [ Gm_y = Gm_alt - Gm_g.h - 4 ]
+    Se Gm_y < 34 [ Gm_y = 34 ]
+    Gm_g.x = Gm_x
+    Gm_g.y = Gm_y
+    Y = Gm_g
+]
+
+Função DesenharModif(Dm_larg, Dm_alt) [
+    Graphics.Modo2D()
+    Dm_g = GeoModif(Dm_larg, Dm_alt)
+    Dm_it = ItensModif()
+    Graphics.Retangulo(Dm_g.x, Dm_g.y, Dm_g.w, Dm_g.h, "#1b1b24", true)
+    Graphics.Retangulo(Dm_g.x, Dm_g.y, Dm_g.w, 2, "#4488ff", true)
+    Graphics.Texto(Dm_g.x + 8, Dm_g.y + 8, "MODIFICADORES  (Ctrl+J)", "#888888", 1)
+    Dm_i = 0
+    Enquanto Dm_i < Dm_it.length [
+        Dm_ry = Dm_g.y + 26 + Dm_i * 22
+        Dm_fundo = "#1b1b24"
+        Se Dm_i == ModifSel [ Dm_fundo = "#3a5a8a" ]
+        Graphics.Retangulo(Dm_g.x + 2, Dm_ry, Dm_g.w - 4, 22, Dm_fundo, true)
+        DesenharIcone(Dm_it[Dm_i], Dm_g.x + 6, Dm_ry + 3, "#ffffff")
+        Graphics.Texto(Dm_g.x + 28, Dm_ry + 7, RotuloCtx(Dm_it[Dm_i]), "#e6e6e6", 1)
+        Dm_i = Dm_i + 1
+    ]
+    Y = 0
+]
+
+Função ProcessarModif(Pm_larg, Pm_alt, Pm_clique) [
+    Pm_g = GeoModif(Pm_larg, Pm_alt)
+    Pm_it = ItensModif()
+    Pm_h = IdxLinha(MX, MY, Pm_g.x, Pm_g.y + 26, Pm_g.w, Pm_g.n)
+    Se MX != MouseXAnt [ Se Pm_h >= 0 [ ModifSel = Pm_h ] ]
+    Se MY != MouseYAnt [ Se Pm_h >= 0 [ ModifSel = Pm_h ] ]
+    Se Pressionou("cima") [
+        Se ModifSel > 0 [ ModifSel = ModifSel - 1 ] Senao [ ModifSel = Pm_g.n - 1 ]
+    ]
+    Se Pressionou("baixo") [
+        Se ModifSel < Pm_g.n - 1 [ ModifSel = ModifSel + 1 ] Senao [ ModifSel = 0 ]
+    ]
+    Se Pressionou("esc") [ ModifAberto = false ]
+    Se Pressionou("enter") [
+        Pm_id = Pm_it[ModifSel]
+        ModifAberto = false
+        ExecutarCtx(Pm_id)
+    ]
+    Se Pm_clique [
+        Se Pm_h >= 0 [
+            Pm_id = Pm_it[Pm_h]
+            ModifAberto = false
+            ExecutarCtx(Pm_id)
+        ] Senao [
+            ModifAberto = false
+        ]
+    ]
+    Y = 0
+]
+
+# ======================= INICIALIZACAO ========================
+
+Backend = ""
+Se Graphics.BackendDisponivel("x11") [
+    Disp = Env.Get("DISPLAY")
+    Se Disp != null [
+        Se Disp != "" [ Backend = "x11" ]
+    ]
+]
+
+Graphics.UsarBackend(Backend)
+Função CriarChaoMalha(Meia, Passos) [
+    V = []
+    Idx = []
+    Tam = Meia * 2 / Passos
+    I = 0
+    Enquanto I < Passos [
+        J = 0
+        Enquanto J < Passos [
+            X0 = 0 - Meia + I * Tam
+            Z0 = 0 - Meia + J * Tam
+            X1 = X0 + Tam
+            Z1 = Z0 + Tam
+            Bv = V.length / 3
+            Adicionar(V, X0)
+            Adicionar(V, 0)
+            Adicionar(V, Z0)
+            Adicionar(V, X1)
+            Adicionar(V, 0)
+            Adicionar(V, Z0)
+            Adicionar(V, X1)
+            Adicionar(V, 0)
+            Adicionar(V, Z1)
+            Adicionar(V, X0)
+            Adicionar(V, 0)
+            Adicionar(V, Z1)
+            Adicionar(Idx, Bv + 0)
+            Adicionar(Idx, Bv + 2)
+            Adicionar(Idx, Bv + 1)
+            Adicionar(Idx, Bv + 0)
+            Adicionar(Idx, Bv + 3)
+            Adicionar(Idx, Bv + 2)
+            J = J + 1
+        ]
+        I = I + 1
+    ]
+    Y = Graphics.MalhaCriar(V, Idx, "#333333")
+]
+
+Graphics.Configurar(1280, 720, "NG Editor 3D", "auto")
+Graphics.Abrir()
+Graphics.Modo3D(true)
+SincronizarMundo()
+Graphics.Culling3D(false)
+Graphics.Sombra3D(SombraAtiva, SombraResolucao)
+
+MeshCuboId = Graphics.MalhaCubo(1.0, "#cccccc")
+MeshEsferaId = Graphics.MalhaEsfera(0.5, 24, 16, "#cccccc")
+MeshCilindroId = Graphics.MalhaCilindro(0.5, 1.0, 24, "#cccccc")
+MeshPlanoId = Graphics.MalhaPlano(1.0, 1.0, "#cccccc")
+MeshRetanguloId = Graphics.MalhaPlano(1.6, 1.0, "#cccccc")
+MeshLuzId = Graphics.MalhaEsfera(0.15, 12, 8, "#ffff00")
+MeshLuzPontoId = Graphics.MalhaEsfera(0.15, 12, 8, "#ffff66")
+MeshLuzSolId = Graphics.MalhaEsfera(0.30, 16, 10, "#ffaa33")
+MeshLuzSpotId = Graphics.MalhaCilindro(0.10, 0.45, 12, "#aaddff")
+GridMalhaId = CriarGridMalha(10, 1)
+# Chao em ladrilhos: um plano unico de 200 unidades faz o rasterizador falhar
+ChaoId = CriarChaoMalha(100, 10)
+
+Adicionar(Cena, NovoObjeto("cubo", 0 - 1.2, 0.5, 0, MeshCuboId))
+Adicionar(Cena, NovoObjeto("esfera", 1.2, 0.5, 0, MeshEsferaId))
+Adicionar(Cena, NovaLuz("sol"))
+
+AtualizarCamera()
+
+# ======================= LOOP PRINCIPAL ========================
+# ======================= Historico (desfazer / refazer) =======================
+
+Função SalvarHistorico() [
+    Adicionar(HistDesfazer, JSON.Stringify(Cena))
+    HistRefazer = []
+    Se HistDesfazer.length > 60 [
+        HistDesfazer = RemoverIndice(HistDesfazer, 0)
+    ]
+]
+
+Função Desfazer() [
+    Se HistDesfazer.length > 0 [
+        Adicionar(HistRefazer, JSON.Stringify(Cena))
+        EmLiberarCena()
+        Cena = JSON.Parse(HistDesfazer[HistDesfazer.length - 1])
+        EmRecriarCena()
+        HistDesfazer = RemoverIndice(HistDesfazer, HistDesfazer.length - 1)
+        Se Selecionado >= Cena.length [ Selecionado = 0 - 1 ]
+        Mensagem("Desfeito")
+    ] Senao [
+        Mensagem("Nada para desfazer")
+    ]
+]
+
+Função Refazer() [
+    Se HistRefazer.length > 0 [
+        Adicionar(HistDesfazer, JSON.Stringify(Cena))
+        EmLiberarCena()
+        Cena = JSON.Parse(HistRefazer[HistRefazer.length - 1])
+        EmRecriarCena()
+        HistRefazer = RemoverIndice(HistRefazer, HistRefazer.length - 1)
+        Se Selecionado >= Cena.length [ Selecionado = 0 - 1 ]
+        Mensagem("Refeito")
+    ] Senao [
+        Mensagem("Nada para refazer")
+    ]
+]
+
+Função Mensagem(Txt) [
+    AvisoTxt = Txt
+    AvisoFrames = 150
+]
+
+# ======================= Copiar / colar / modificadores =======================
+
+Função CopiarSelecionado() [
+    Se Selecionado >= 0 [
+        Clipboard = JSON.Stringify(Cena[Selecionado])
+        Mensagem("Objeto copiado")
+    ]
+]
+
+Função ColarClipboard() [
+    Se Clipboard != "" [
+        SalvarHistorico()
+        N = JSON.Parse(Clipboard)
+        EmFixarClone(N)
+        N.x = N.x + 0.5
+        N.z = N.z + 0.5
+        Adicionar(Cena, N)
+        Selecionado = Cena.length - 1
+        Mensagem("Objeto colado")
+    ]
+]
+
+Função EspelharEixo(K) [
+    Se Selecionado >= 0 [
+        SalvarHistorico()
+        O = Cena[Selecionado]
+        Se K == "x" [ O.sx = 0 - O.sx ]
+        Se K == "y" [ O.sy = 0 - O.sy ]
+        Se K == "z" [ O.sz = 0 - O.sz ]
+        Mensagem("Espelhado no eixo " + K)
+    ]
+]
+
+Função ArrayX() [
+    Se Selecionado >= 0 [
+        SalvarHistorico()
+        Base = Cena[Selecionado]
+        Passo = AbsNum(Base.sx) * 1.2
+        K = 1
+        Enquanto K <= 2 [
+            N = JSON.Parse(JSON.Stringify(Base))
+            EmFixarClone(N)
+            N.x = Base.x + Passo * K
+            Adicionar(Cena, N)
+            K = K + 1
+        ]
+        Selecionado = Cena.length - 1
+        Mensagem("Array: 2 copias em X")
+    ]
+]
+
+Função ObjetoSobRaio(Rr) [
+    Melhor = 0 - 1
+    MelhorT = 999999999
+    I = 0
+    Enquanto I < Cena.length [
+        O = Cena[I]
+        Raio = AbsNum(O.sx)
+        Se AbsNum(O.sy) > Raio [ Raio = AbsNum(O.sy) ]
+        Se AbsNum(O.sz) > Raio [ Raio = AbsNum(O.sz) ]
+        Raio = Raio * 0.9 + 0.1
+        Lx = O.x - Rr.ox
+        Ly = O.y - Rr.oy
+        Lz = O.z - Rr.oz
+        Tca = Lx * Rr.dx + Ly * Rr.dy + Lz * Rr.dz
+        Se Tca > 0 [
+            D2 = Lx * Lx + Ly * Ly + Lz * Lz - Tca * Tca
+            Se D2 <= Raio * Raio [
+                Se Tca < MelhorT [
+                    MelhorT = Tca
+                    Melhor = I
+                ]
+            ]
+        ]
+        I = I + 1
+    ]
+    Y = Melhor
+]
+
+# ======================= Loop cut (modo edicao) =======================
+
+Função CriarCaixaMalha(Cortes) [
+    R = Cortes + 1
+    H = 0.5
+    Passo = 1.0 / R
+    CX = []
+    CZ = []
+    Adicionar(CX, 0 - H)
+    Adicionar(CX, H)
+    Adicionar(CX, H)
+    Adicionar(CX, 0 - H)
+    Adicionar(CZ, 0 - H)
+    Adicionar(CZ, 0 - H)
+    Adicionar(CZ, H)
+    Adicionar(CZ, H)
+    V = []
+    Idx = []
+    Lado = 0
+    Enquanto Lado < 4 [
+        Pr = Lado + 1
+        Se Lado == 3 [ Pr = 0 ]
+        Lr = 0
+        Enquanto Lr < R [
+            Ya = 0 - H + Lr * Passo
+            Yb = Ya + Passo
+            B = V.length / 3
+            Adicionar(V, CX[Lado])
+            Adicionar(V, Ya)
+            Adicionar(V, CZ[Lado])
+            Adicionar(V, CX[Pr])
+            Adicionar(V, Ya)
+            Adicionar(V, CZ[Pr])
+            Adicionar(V, CX[Pr])
+            Adicionar(V, Yb)
+            Adicionar(V, CZ[Pr])
+            Adicionar(V, CX[Lado])
+            Adicionar(V, Yb)
+            Adicionar(V, CZ[Lado])
+            Adicionar(Idx, B + 0)
+            Adicionar(Idx, B + 2)
+            Adicionar(Idx, B + 1)
+            Adicionar(Idx, B + 0)
+            Adicionar(Idx, B + 3)
+            Adicionar(Idx, B + 2)
+            Lr = Lr + 1
+        ]
+        Lado = Lado + 1
+    ]
+    B = V.length / 3
+    Adicionar(V, 0 - H)
+    Adicionar(V, H)
+    Adicionar(V, 0 - H)
+    Adicionar(V, H)
+    Adicionar(V, H)
+    Adicionar(V, 0 - H)
+    Adicionar(V, H)
+    Adicionar(V, H)
+    Adicionar(V, H)
+    Adicionar(V, 0 - H)
+    Adicionar(V, H)
+    Adicionar(V, H)
+    Adicionar(Idx, B + 0)
+    Adicionar(Idx, B + 2)
+    Adicionar(Idx, B + 1)
+    Adicionar(Idx, B + 0)
+    Adicionar(Idx, B + 3)
+    Adicionar(Idx, B + 2)
+    B = V.length / 3
+    Adicionar(V, 0 - H)
+    Adicionar(V, 0 - H)
+    Adicionar(V, 0 - H)
+    Adicionar(V, H)
+    Adicionar(V, 0 - H)
+    Adicionar(V, 0 - H)
+    Adicionar(V, H)
+    Adicionar(V, 0 - H)
+    Adicionar(V, H)
+    Adicionar(V, 0 - H)
+    Adicionar(V, 0 - H)
+    Adicionar(V, H)
+    Adicionar(Idx, B + 0)
+    Adicionar(Idx, B + 1)
+    Adicionar(Idx, B + 2)
+    Adicionar(Idx, B + 0)
+    Adicionar(Idx, B + 2)
+    Adicionar(Idx, B + 3)
+    Y = Graphics.MalhaCriar(V, Idx, "#cccccc")
+]
+
+Função LoopCut() [
+    IniciarLoopCut()
+]
+
+Função LinhaMundo(Ax, Ay, Az, Bx, By, Bz, Cam, Larg, Alt, Cor) [
+    Pa = TelaDe(Ax, Ay, Az, Cam, Larg, Alt)
+    Pb = TelaDe(Bx, By, Bz, Cam, Larg, Alt)
+    Se Pa.ok [
+        Se Pb.ok [
+            Graphics.Linha(Pa.x, Pa.y, Pb.x, Pb.y, Cor)
+        ]
+    ]
+]
+
+Função DesenharAnelCortes(Larg, Alt, Cam) [
+    Se ModoEdicao [
+        Se Selecionado >= 0 [
+            O = Cena[Selecionado]
+            Se O.tipo == "cubo" [
+                Hx = AbsNum(O.sx) * 0.5
+                Hz = AbsNum(O.sz) * 0.5
+                Rr = O.cortes + 1
+                K = 0
+                Enquanto K <= Rr [
+                    Yl = O.y - AbsNum(O.sy) * 0.5 + AbsNum(O.sy) * K / Rr
+                    LinhaMundo(O.x - Hx, Yl, O.z - Hz, O.x + Hx, Yl, O.z - Hz, Cam, Larg, Alt, "#ffdd55")
+                    LinhaMundo(O.x + Hx, Yl, O.z - Hz, O.x + Hx, Yl, O.z + Hz, Cam, Larg, Alt, "#ffdd55")
+                    LinhaMundo(O.x + Hx, Yl, O.z + Hz, O.x - Hx, Yl, O.z + Hz, Cam, Larg, Alt, "#ffdd55")
+                    LinhaMundo(O.x - Hx, Yl, O.z + Hz, O.x - Hx, Yl, O.z - Hz, Cam, Larg, Alt, "#ffdd55")
+                    K = K + 1
+                ]
+            ]
+        ]
+    ]
+]
+
+# ======================= Menu de contexto (botao direito) =======================
+
+Função AbrirContexto(X, Yc) [
+    CtxX = X
+    CtxY = Yc
+    CtxAberto = true
+    CtxMod = false
+]
+
+Função ItensCtx() [
+    L = []
+    Adicionar(L, "mover")
+    Adicionar(L, "girar")
+    Adicionar(L, "escalar")
+    Adicionar(L, "duplicar")
+    Adicionar(L, "copiar")
+    Adicionar(L, "colar")
+    Adicionar(L, "deletar")
+    Adicionar(L, "enquadrar")
+    Se ModoEdicao [
+        Adicionar(L, "loopcut")
+        Adicionar(L, "extrudar")
+        Adicionar(L, "chanfro")
+        Adicionar(L, "bridge")
+    ]
+    Adicionar(L, "modif")
+    Y = L
+]
+
+Função ItensModif() [
+    L = []
+    Adicionar(L, "espelho_x")
+    Adicionar(L, "espelho_y")
+    Adicionar(L, "espelho_z")
+    Adicionar(L, "array_x")
+    Se ModoEdicao [
+        Adicionar(L, "extrudar")
+        Adicionar(L, "chanfro")
+        Adicionar(L, "loopcut")
+        Adicionar(L, "bridge")
+    ]
+    Adicionar(L, "resetar")
+    Y = L
+]
+
+Função RotuloCtx(Id) [
+    Y = Id
+    Se Id == "mover" [ Y = "Mover (G)" ]
+    Se Id == "girar" [ Y = "Girar (R)" ]
+    Se Id == "escalar" [ Y = "Escalar (S)" ]
+    Se Id == "duplicar" [ Y = "Duplicar (Shift+D)" ]
+    Se Id == "copiar" [ Y = "Copiar (Ctrl+B)" ]
+    Se Id == "colar" [ Y = "Colar (Ctrl+N)" ]
+    Se Id == "deletar" [ Y = "Deletar (X)" ]
+    Se Id == "enquadrar" [ Y = "Enquadrar (F)" ]
+    Se Id == "loopcut" [ Y = "Loop cut (Ctrl+R)" ]
+    Se Id == "extrudar" [ Y = "Extrudar (E)" ]
+    Se Id == "chanfro" [ Y = "Chanfro (Ctrl+B)" ]
+    Se Id == "bridge" [ Y = "Bridge Loops" ]
+    Se Id == "modif" [ Y = "Modificadores" ]
+    Se Id == "espelho_x" [ Y = "Espelhar X" ]
+    Se Id == "espelho_y" [ Y = "Espelhar Y" ]
+    Se Id == "espelho_z" [ Y = "Espelhar Z" ]
+    Se Id == "array_x" [ Y = "Array X (3 copias)" ]
+    Se Id == "resetar" [ Y = "Resetar transformacao" ]
+]
+
+Função GeoCtx(Larg, Alt) [
+    Itens = ItensCtx()
+    Gm = JSON.Parse("{}")
+    Gm.w = 200
+    Gm.n = Itens.length
+    Gm.h = 8 + Gm.n * 22
+    Xc = CtxX
+    Se Xc + Gm.w > Larg - PainelW - 4 [ Xc = Larg - PainelW - Gm.w - 4 ]
+    Se Xc < InspW + 4 [ Xc = InspW + 4 ]
+    Yc = CtxY
+    Se Yc + Gm.h > Alt - 4 [ Yc = Alt - Gm.h - 4 ]
+    Se Yc < 34 [ Yc = 34 ]
+    Gm.x = Xc
+    Gm.y = Yc
+    Y = Gm
+]
+
+Função GeoSub(Larg, Alt, Dm) [
+    Sm = JSON.Parse("{}")
+    Sm.w = 190
+    Sm.n = ItensModif().length
+    Sm.h = 8 + Sm.n * 22
+    Xs = Dm.x + Dm.w + 4
+    Se Xs + Sm.w > Larg - PainelW - 4 [ Xs = Dm.x - Sm.w - 4 ]
+    Ys = Dm.y + 4 + (Dm.n - 1) * 22
+    Se Ys + Sm.h > Alt - 4 [ Ys = Alt - Sm.h - 4 ]
+    Sm.x = Xs
+    Sm.y = Ys
+    Y = Sm
+]
+
+Função IdxLinha(MXc, MYc, X0, Y0, W, N) [
+    Achou = 0 - 1
+    Se MXc >= X0 [
+        Se MXc <= X0 + W [
+            Se MYc >= Y0 [
+                I = 0
+                Enquanto I < N [
+                    Se MYc >= Y0 + I * 22 [
+                        Se MYc < Y0 + (I + 1) * 22 [
+                            Achou = I
+                        ]
+                    ]
+                    I = I + 1
+                ]
+            ]
+        ]
+    ]
+    Y = Achou
+]
+
+Função ExecutarCtx(Id) [
+    Se Id == "modif" [
+        CtxMod = true
+    ] Senao [
+        CtxAberto = false
+        CtxMod = false
+        Se Id == "mover" [ ComecarModal("mover") ]
+        Se Id == "girar" [ ComecarModal("girar") ]
+        Se Id == "escalar" [ ComecarModal("escalar") ]
+        Se Id == "duplicar" [ DuplicarSelecionado() ]
+        Se Id == "copiar" [ CopiarSelecionado() ]
+        Se Id == "colar" [ ColarClipboard() ]
+        Se Id == "deletar" [ DeletarSelecionado() ]
+        Se Id == "enquadrar" [ EnquadrarSelecionado() ]
+        Se Id == "loopcut" [ IniciarLoopCut() ]
+        Se Id == "extrudar" [ EmIniciarOp("extrudar") ]
+        Se Id == "chanfro" [ EmIniciarOp("chanfro") ]
+        Se Id == "bridge" [ EmBridge() ]
+        Se Id == "espelho_x" [ EspelharEixo("x") ]
+        Se Id == "espelho_y" [ EspelharEixo("y") ]
+        Se Id == "espelho_z" [ EspelharEixo("z") ]
+        Se Id == "array_x" [ ArrayX() ]
+        Se Id == "resetar" [
+            SalvarHistorico()
+            ZerarRotacao()
+            ZerarEscala()
+        ]
+    ]
+]
+
+Função ClicarContexto(MXc, MYc, Larg, Alt) [
+    Y = false
+    Gm = GeoCtx(Larg, Alt)
+    Itens = ItensCtx()
+    Ia = IdxLinha(MXc, MYc, Gm.x, Gm.y + 4, Gm.w, Gm.n)
+    Se Ia >= 0 [
+        ExecutarCtx(Itens[Ia])
+        Y = true
+    ]
+    Se Y == false [
+        Se CtxMod [
+            Sm = GeoSub(Larg, Alt, Gm)
+            Lm = ItensModif()
+            Ib = IdxLinha(MXc, MYc, Sm.x, Sm.y + 4, Sm.w, Sm.n)
+            Se Ib >= 0 [
+                ExecutarCtx(Lm[Ib])
+                Y = true
+            ]
+        ]
+    ]
+]
+
+Função DesenharCaixaMenu(Dm, Itens, Larg, Alt) [
+    Graphics.Retangulo(Dm.x, Dm.y, Dm.w, Dm.h, "#1b1b24", true)
+    Graphics.Retangulo(Dm.x, Dm.y, Dm.w, 2, "#4488ff", true)
+    I = 0
+    Enquanto I < Itens.length [
+        Id = Itens[I]
+        Ry = Dm.y + 4 + I * 22
+        Fundo = "#1b1b24"
+        Se MX >= Dm.x + 2 [
+            Se MX <= Dm.x + Dm.w - 2 [
+                Se MY >= Ry [
+                    Se MY < Ry + 22 [
+                        Fundo = "#3a5a8a"
+                    ]
+                ]
+            ]
+        ]
+        Graphics.Retangulo(Dm.x + 2, Ry, Dm.w - 4, 22, Fundo, true)
+        DesenharIcone(Id, Dm.x + 6, Ry + 3, "#ffffff")
+        Graphics.Texto(Dm.x + 28, Ry + 7, RotuloCtx(Id), "#e6e6e6", 1)
+        Se Id == "modif" [
+            Graphics.Texto(Dm.x + Dm.w - 14, Ry + 7, ">", "#ffffff", 1)
+        ]
+        I = I + 1
+    ]
+]
+
+Função DesenharContexto(Larg, Alt) [
+    Se CtxAberto [
+        Graphics.Modo2D()
+        Gm = GeoCtx(Larg, Alt)
+        DesenharCaixaMenu(Gm, ItensCtx(), Larg, Alt)
+        Se CtxMod [
+            Sm = GeoSub(Larg, Alt, Gm)
+            DesenharCaixaMenu(Sm, ItensModif(), Larg, Alt)
+        ]
+    ]
+]
+
+# Indice do objeto na lista (painel esquerdo) sob o mouse, ou -1.
+Função IndiceListaSob(Larg, Alt, Botoes) [
+    Achou = 0 - 1
+    Se MX >= Larg - PainelW + 6 [
+        Se MX <= Larg - 6 [
+            YObj = 40 + Botoes.length * PassoBotao + 12
+            Se YObj < Alt - 40 [
+                Yl = YObj + 22
+                I = 0
+                Enquanto I < Cena.length [
+                    Se Yl <= Alt - 18 [
+                        Se MY >= Yl - 2 [
+                            Se MY < Yl + 14 [
+                                Achou = I
+                            ]
+                        ]
+                    ]
+                    Yl = Yl + 16
+                    I = I + 1
+                ]
+            ]
+        ]
+    ]
+    Y = Achou
+]
+
+
+# ======================= Animacao TRS por keyframes =======================
+# Cada objeto: O.keyframes = [{tempo, x, y, z, rx, ry, rz, escala, sx, sy, sz}, ...]
+# Interpolacao linear (Lerp) entre keyframes vizinhos.
+
+# Quantos quadros inteiros cabem em T (contagem por laco; nao ha Math.Floor).
+Função FrameDe(T) [
+    N = 0
+    Enquanto (N + 1) <= T * FPS_Animacao [
+        N = N + 1
+    ]
+    Y = N
+]
+
+# Arredonda o tempo para baixo, no quadro mais proximo do FPS_Animacao.
+Função SnapFPS(T) [
+    Y = FrameDe(T) / FPS_Animacao
+]
+
+# Pose atual (manual, pelos controles G/R/S) do objeto.
+Função PoseAtual(O) [
+    P = JSON.Parse("{}")
+    P.x = O.x
+    P.y = O.y
+    P.z = O.z
+    P.rx = O.rx
+    P.ry = O.ry
+    P.rz = O.rz
+    P.escala = O.escala
+    P.sx = O.sx
+    P.sy = O.sy
+    P.sz = O.sz
+    Y = P
+]
+
+Função Lerpa(A, B, F) [
+    P = JSON.Parse("{}")
+    P.x = A.x + (B.x - A.x) * F
+    P.y = A.y + (B.y - A.y) * F
+    P.z = A.z + (B.z - A.z) * F
+    P.rx = A.rx + (B.rx - A.rx) * F
+    P.ry = A.ry + (B.ry - A.ry) * F
+    P.rz = A.rz + (B.rz - A.rz) * F
+    P.escala = A.escala + (B.escala - A.escala) * F
+    P.sx = A.sx + (B.sx - A.sx) * F
+    P.sy = A.sy + (B.sy - A.sy) * F
+    P.sz = A.sz + (B.sz - A.sz) * F
+    Y = P
+]
+
+# Pose do objeto no tempo T, interpolando os keyframes vizinhos.
+Função AmostrarAnimacao(O, T) [
+    Ks = O.keyframes
+    Y = PoseAtual(O)
+    Se Ks != null [
+        Se Ks.length == 1 [
+            Y = Lerpa(Ks[0], Ks[0], 0.0)
+        ] Senao [
+            Se Ks.length > 1 [
+                UltN = Ks.length - 1
+                Se T <= Ks[0].tempo [
+                    Y = Lerpa(Ks[0], Ks[0], 0.0)
+                ] Senao [
+                    Se T >= Ks[UltN].tempo [
+                        Y = Lerpa(Ks[UltN], Ks[UltN], 0.0)
+                    ] Senao [
+                        I = 0
+                        Enquanto I < UltN [
+                            A = Ks[I]
+                            B = Ks[I + 1]
+                            Se T >= A.tempo [
+                                Se T < B.tempo [
+                                    Fator = (T - A.tempo) / (B.tempo - A.tempo)
+                                    Y = Lerpa(A, B, Fator)
+                                ]
+                            ]
+                            I = I + 1
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+]
+
+# Adiciona keyframe com a pose atual no TempoAtual (sobrescreve se ja existir).
+Função AdicionarKeyframe() [
+    Se Selecionado >= 0 [
+        SalvarHistorico()
+        O = Cena[Selecionado]
+        Se O.keyframes == null [
+            O.keyframes = []
+        ]
+        Kf = PoseAtual(O)
+        Kf.tempo = TempoAtual
+        Novo = []
+        Inserido = false
+        I = 0
+        Enquanto I < O.keyframes.length [
+            K = O.keyframes[I]
+            Dt = K.tempo - TempoAtual
+            Se AbsNum(Dt) < 0.0001 [
+                Adicionar(Novo, Kf)
+                Inserido = true
+            ] Senao [
+                Se Dt > 0 [
+                    Se Inserido == false [
+                        Adicionar(Novo, Kf)
+                        Inserido = true
+                    ]
+                ]
+                Adicionar(Novo, K)
+            ]
+            I = I + 1
+        ]
+        Se Inserido == false [
+            Adicionar(Novo, Kf)
+        ]
+        O.keyframes = Novo
+        Mensagem("Keyframe salvo no quadro " + JSON.Stringify(FrameDe(TempoAtual)))
+    ] Senao [
+        Mensagem("Selecione um objeto para criar keyframe")
+    ]
+]
+
+Função RemoverKeyframe() [
+    Se Selecionado >= 0 [
+        O = Cena[Selecionado]
+        Se O.keyframes != null [
+            SalvarHistorico()
+            Novo = []
+            I = 0
+            Enquanto I < O.keyframes.length [
+                K = O.keyframes[I]
+                Se AbsNum(K.tempo - TempoAtual) >= 0.0001 [
+                    Adicionar(Novo, K)
+                ]
+                I = I + 1
+            ]
+            O.keyframes = Novo
+            Mensagem("Keyframe removido")
+        ]
+    ]
+]
+
+Função AlternarPlay() [
+    Se AnimacaoTocando [
+        AnimacaoTocando = false
+        Mensagem("Pausado")
+    ] Senao [
+        Se TempoAtual >= DuracaoAnimacao [
+            TempoAtual = 0.0
+        ]
+        AnimacaoTocando = true
+        Mensagem("Tocando")
+    ]
+]
+
+Função AlternarLoop() [
+    Se AnimacaoLoop [
+        AnimacaoLoop = false
+        Mensagem("Loop desligado")
+    ] Senao [
+        AnimacaoLoop = true
+        Mensagem("Loop ligado")
+    ]
+]
+
+# Avanca o tempo pelo relogio do motor (Graphics.Tempo e absoluto, usamos a diferenca).
+Função AtualizarAnimacao() [
+    Agora = Graphics.Tempo()
+    Dt = Agora - TempoFrameAnt
+    TempoFrameAnt = Agora
+    Se Dt > 0.25 [
+        Dt = 0.25
+    ]
+    Se Dt < 0 [
+        Dt = 0.0
+    ]
+    Se AnimacaoTocando [
+        TempoAtual = SnapFPS(TempoAtual + Dt)
+        Se TempoAtual >= DuracaoAnimacao [
+            Se AnimacaoLoop [
+                TempoAtual = 0.0
+            ] Senao [
+                TempoAtual = DuracaoAnimacao
+                AnimacaoTocando = false
+            ]
+        ]
+    ]
+]
+
+# ----------------------------- Timeline (UI) -----------------------------
+# Layout (a partir do topo da timeline, Y0): botoes em Y0+6, trilho em Y0+50.
+# Trilho: x de 16 ate Larg-16.
+
+Função ScrubTimeline(MXc, Larg) [
+    TX0 = 16
+    TX1 = Larg - 16
+    F = (MXc - TX0) / (TX1 - TX0)
+    Se F < 0 [
+        F = 0.0
+    ]
+    Se F > 1 [
+        F = 1.0
+    ]
+    TempoAtual = SnapFPS(F * DuracaoAnimacao)
+]
+
+Função ClicarTimeline(MXc, MYc, Larg, Alt) [
+    Y0 = Alt - TLH
+    BY = Y0 + 6
+    Se MYc >= BY [
+        Se MYc < BY + 20 [
+            Se MXc >= 8 [
+                Se MXc < 118 [
+                    AlternarPlay()
+                ]
+            ]
+            Se MXc >= 126 [
+                Se MXc < 246 [
+                    AdicionarKeyframe()
+                ]
+            ]
+            Se MXc >= 254 [
+                Se MXc < 364 [
+                    RemoverKeyframe()
+                ]
+            ]
+            Se MXc >= 372 [
+                Se MXc < 432 [
+                    AlternarLoop()
+                ]
+            ]
+        ]
+    ]
+    Se MYc >= Y0 + 36 [
+        AnimacaoTocando = false
+        TLArrastando = true
+        ScrubTimeline(MXc, Larg)
+    ]
+]
+
+Função DesenharBotaoTL(X, Yb, W, H, Rot, Cor) [
+    Graphics.Retangulo(X, Yb, W, H, Cor, true)
+    Graphics.Texto(X + 6, Yb + 6, Rot, "#ffffff", 1)
+]
+
+Função DesenharTimeline(Larg, Alt) [
+    Graphics.Modo2D()
+    Y0 = Alt - TLH
+    Graphics.Retangulo(0, Y0, Larg, TLH, "#15151c", true)
+    Graphics.Retangulo(0, Y0, Larg, 2, "#4488ff", true)
+    BY = Y0 + 6
+    CorPlay = "#2e6b4a"
+    RotPlay = "Play (Espaco)"
+    Se AnimacaoTocando [
+        CorPlay = "#8a5a2a"
+        RotPlay = "Pause (Espaco)"
+    ]
+    DesenharBotaoTL(8, BY, 110, 20, RotPlay, CorPlay)
+    DesenharBotaoTL(126, BY, 120, 20, "+ Keyframe (K)", "#4a3a7a")
+    DesenharBotaoTL(254, BY, 110, 20, "Remover (J)", "#6a3a3a")
+    RotLoop = "Loop off"
+    Se AnimacaoLoop [
+        RotLoop = "Loop on"
+    ]
+    DesenharBotaoTL(372, BY, 60, 20, RotLoop, "#3a4a5a")
+    Graphics.Texto(440, BY + 6, "Quadro " + JSON.Stringify(FrameDe(TempoAtual)) + " / " + JSON.Stringify(FrameDe(DuracaoAnimacao)) + "  " + JSON.Stringify(FPS_Animacao) + " fps", "#cccccc", 1)
+
+    TX0 = 16
+    TX1 = Larg - 16
+    TY = Y0 + 50
+    Graphics.Retangulo(TX0, TY - 1, TX1 - TX0, 3, "#555566", true)
+    Ts = 0
+    Enquanto Ts <= DuracaoAnimacao [
+        Xt = TX0 + (TX1 - TX0) * Ts / DuracaoAnimacao
+        Graphics.Linha(Xt, TY - 6, Xt, TY + 6, "#777788")
+        Graphics.Texto(Xt + 2, TY + 8, JSON.Stringify(Ts) + "s", "#888899", 1)
+        Ts = Ts + 1
+    ]
+    Se Selecionado >= 0 [
+        O = Cena[Selecionado]
+        Se O.keyframes != null [
+            I = 0
+            Enquanto I < O.keyframes.length [
+                K = O.keyframes[I]
+                Xk = TX0 + (TX1 - TX0) * K.tempo / DuracaoAnimacao
+                Graphics.Retangulo(Xk - 4, TY - 4, 8, 8, "#ffdd55", true)
+                I = I + 1
+            ]
+        ]
+    ]
+    Px = TX0 + (TX1 - TX0) * TempoAtual / DuracaoAnimacao
+    Graphics.Linha(Px, Y0 + 30, Px, Alt - 2, "#ff5555")
+    Graphics.Retangulo(Px - 3, Y0 + 28, 7, 5, "#ff5555", true)
+]
+
+
+Enquanto Graphics.Aberto() [
+    M = Graphics.Mouse()
+    MX = M.x
+    MY = M.y
+    BotaoEsq = M.botao
+    BotaoMeio = M.botao_meio
+    BotaoDir = M.botao_dir
+    Alt = Graphics.TeclaPressionada("alt")
+    Shift = Graphics.TeclaPressionada("shift")
+    Ctrl = Graphics.TeclaPressionada("ctrl")
+    D = Graphics.Dimensoes()
+    Larg = D.largura
+    Altura = D.altura
+    AtualizarLayout(Larg, Altura)
+    AltUI = Altura - TLH
+
+    Cam = CameraForward()
+    EmVerificar()
+
+    PressEsq = false
+    Se BotaoEsq [
+        Se BotaoEsqAnt == false [ PressEsq = true ]
+    ]
+    ReleaseEsq = false
+    Se BotaoEsq == false [
+        Se BotaoEsqAnt [ ReleaseEsq = true ]
+    ]
+
+    Arrastando = false
+    Se BotaoMeio [ Arrastando = true ]
+    Se BotaoMeio == false [ Arrastando = false ]
+    Se Alt [
+        Se PressEsq [ Arrastando = true ]
+    ]
+    Se ReleaseEsq [ Arrastando = false ]
+
+    Roda = Graphics.Roda()
+    Se Roda != 0 [
+        Se LcAtivo [
+            Se Roda > 0 [ LcAjustar(1) ] Senao [ LcAjustar(0 - 1) ]
+        ] Senao [
+            Distancia = Distancia - Roda * 0.4
+            Se Distancia < 1.0 [ Distancia = 1.0 ]
+            Se Distancia > 200.0 [ Distancia = 200.0 ]
+        ]
+    ]
+
+    Se MenuAberto == false [
+        Se ModifAberto == false [ ProcessarAtalhos(PressEsq, Alt, Shift, Ctrl) ]
+    ]
+
+    Se Arrastando [
+        Se Shift [
+            Se BotaoMeio [
+                Dx = MX - MouseXAnt
+                Dy = MY - MouseYAnt
+                PanDx = Dx * Distancia * 0.005
+                PanDy = Dy * Distancia * 0.005
+                RL = Math.Sqrt(Cam.fx * Cam.fx + Cam.fz * Cam.fz)
+                Rx = 0 - Cam.fz / RL
+                Rz = Cam.fx / RL
+                AlvoX = AlvoX + Rx * PanDx
+                AlvoZ = AlvoZ + Rz * PanDx
+                AlvoY = AlvoY + PanDy
+            ]
+        ] Senao [
+            Se BotaoMeio [
+                Dx = MX - MouseXAnt
+                Dy = MY - MouseYAnt
+                AnguloY = AnguloY - Dx * 0.4
+                AnguloX = AnguloX + Dy * 0.4
+                Se AnguloX > 89.0 [ AnguloX = 89.0 ]
+                Se AnguloX < 0 - 89.0 [ AnguloX = 0 - 89.0 ]
+            ]
+            Se Alt [
+                Se BotaoEsq [
+                    Dx = MX - MouseXAnt
+                    Dy = MY - MouseYAnt
+                    AnguloY = AnguloY - Dx * 0.4
+                    AnguloX = AnguloX + Dy * 0.4
+                    Se AnguloX > 89.0 [ AnguloX = 89.0 ]
+                    Se AnguloX < 0 - 89.0 [ AnguloX = 0 - 89.0 ]
+                ]
+            ]
+        ]
+    ]
+
+    NaUI = false
+    Se MX >= Larg - PainelW [ NaUI = true ]
+    Se MX < InspW [ NaUI = true ]
+    Se MY < 30 [ NaUI = true ]
+    Se MY >= AltUI [ NaUI = true ]
+
+    Ray = RaioMouse(MX, MY, Larg, Altura, Cam)
+    HitChao = ProjetarMouseNoChao(MX, MY, Larg, Altura, Cam)
+
+    # Menu de contexto e botao direito
+    PressDir = false
+    Se BotaoDir [
+        Se BotaoDirAnt == false [
+            PressDir = true
+        ]
+    ]
+    ClickUsado = false
+    Se CtxAberto [
+        Se PressEsq [
+            ClickUsado = ClicarContexto(MX, MY, Larg, Altura)
+            Se ClickUsado == false [
+                CtxAberto = false
+                CtxMod = false
+            ]
+        ]
+    ]
+    Se ModifAberto [
+        ProcessarModif(Larg, Altura, PressEsq)
+        ClickUsado = true
+        PressDir = false
+    ]
+    Se LcAtivo [
+        Se PressDir [
+            LcAtivo = false
+            PressDir = false
+            ClickUsado = true
+            Mensagem("Loop cut cancelado")
+        ]
+        Se PressEsq [
+            ClickUsado = true
+            Se NaUI [ LcAtivo = false ] Senao [ LcConfirmar() ]
+        ]
+    ]
+    Se PressDir [
+        ClickUsado = true
+        Se MenuAberto == false [
+            Se ModalTipo == "" [
+                Se NaUI == false [
+                    Hit = ObjetoSobRaio(Ray)
+                    Se Hit >= 0 [
+                        Selecionado = Hit
+                        AbrirContexto(MX, MY)
+                    ] Senao [
+                        CtxAberto = false
+                    ]
+                ]
+                Se NaUI [
+                    IdxD = IndiceListaSob(Larg, AltUI, ConstruirBotoes())
+                    Se IdxD >= 0 [
+                        Selecionado = IdxD
+                        AbrirContexto(MX, MY)
+                    ]
+                ]
+            ]
+        ]
+    ]
+    PressSel = PressEsq
+    Se ClickUsado [
+        PressSel = false
+    ]
+
+    Se MenuAberto == false [
+        Se ModalTipo != "" [
+            AtualizarModal(MX, MY, Larg, Altura, Cam)
+            Se PressEsq [ ModalTipo = "" ]
+        ] Senao [
+            Se PressSel [
+                Se Alt == false [
+                    Se NaUI == false [
+                        Se EmAtivo() [
+                            EmClicar(MX, MY, Shift, Ray)
+                        ] Senao [
+                        KAlca = 0 - 1
+                        Se Selecionado >= 0 [
+                            KAlca = AlcaSobCursor(MX, MY, Larg, Altura, Cam)
+                        ]
+                        Se KAlca >= 0 [
+                            IniciarAlca(KAlca, Ray)
+                        ] Senao [
+                            Se HitChao.ok [
+                                Selecionado = SelecionarNoPonto(HitChao.x, HitChao.z)
+                            ] Senao [
+                                Selecionado = 0 - 1
+                            ]
+                        ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        Se AlcaAtiva != "" [
+            Se BotaoEsq [
+                AtualizarAlca(Ray)
+            ] Senao [
+                AlcaAtiva = ""
+            ]
+        ]
+    ]
+
+    MouseXAnt = MX
+    MouseYAnt = MY
+    BotaoEsqAnt = BotaoEsq
+    BotaoDirAnt = BotaoDir
+
+    AtualizarAnimacao()
+    FisicaPasso(0.0166667)
+
+    Graphics.Modo3D(true)
+    Graphics.Sombra3D(SombraAtiva, SombraResolucao)
+    AtualizarCamera()
+    Graphics.Limpar3D("#202028")
+    Graphics.Desenhar3D(ChaoId, 0, 0 - 0.02, 0, 0, 0, 0, 1.0)
+    # Grade nao projeta nem recebe sombra (evita faixas/blocos pretos no quadro)
+    Graphics.Sombra3D(false)
+    Graphics.Desenhar3D(GridMalhaId, 0, 0, 0, 0, 0, 0, 1.0)
+    Graphics.Sombra3D(SombraAtiva, SombraResolucao)
+    SincronizarLuzes()
+    I = 0
+    Enquanto I < Cena.length [
+        O = Cena[I]
+        Se O.tipo == "luz" [
+        ] Senao [
+            Se AnimacaoTocando [
+                PoseT = AmostrarAnimacao(O, TempoAtual)
+                Graphics.Desenhar3D(O.malha_id, PoseT.x, PoseT.y, PoseT.z, PoseT.rx, PoseT.ry, PoseT.rz, PoseT.sx, PoseT.sy, PoseT.sz)
+            ] Senao [
+                Graphics.Desenhar3D(O.malha_id, O.x, O.y, O.z, O.rx, O.ry, O.rz, O.sx, O.sy, O.sz)
+            ]
+        ]
+        I = I + 1
+    ]
+    Graphics.Sombra3D(false)
+    I = 0
+    Enquanto I < Cena.length [
+        O = Cena[I]
+        Se O.tipo == "luz" [
+            Graphics.Ambiente3D(O.cor, O.intensidade)
+            Graphics.Desenhar3D(O.malha_id, O.x, O.y, O.z, O.rx, O.ry, O.rz, O.sx, O.sy, O.sz)
+        ]
+        I = I + 1
+    ]
+    Graphics.Ambiente3D(AmbCor, AmbInt)
+    Graphics.Sombra3D(SombraAtiva, SombraResolucao)
+
+    Graphics.Modo2D()
+    DesenharToolbar(Larg, Altura)
+    BotoesUI = ConstruirBotoes()
+    DesenharPainelEsquerdo(Larg, AltUI, BotoesUI)
+    DesenharBotoes(BotoesUI, Larg, Altura)
+    DesenharPainelDireito(Larg, AltUI)
+    Se EmAtivo() == false [ DesenharGizmo(Larg, Altura, Cam) ]
+    DesenharCursor3D(HitChao, Cam, Larg, Altura)
+    Se EmAtivo() [ EmDesenhar(Larg, Altura) ] Senao [ DesenharAnelCortes(Larg, Altura, Cam) ]
+    DesenharMira(MX, MY)
+    Se AvisoFrames > 0 [
+        AvisoFrames = AvisoFrames - 1
+    ]
+    DesenharAjuda(Larg, Altura)
+    DesenharTimeline(Larg, Altura)
+    DesenharContexto(Larg, Altura)
+    Se ModifAberto [ DesenharModif(Larg, Altura) ]
+
+    Se MenuAberto [ ProcessarMenu() ]
+    Se MenuAberto [ DesenharMenu(Larg, Altura) ]
+
+    Se PressSel [
+        Se MenuAberto == false [
+            Se MY >= AltUI [
+                ClicarTimeline(MX, MY, Larg, Altura)
+            ]
+        ]
+    ]
+    Se TLArrastando [
+        Se BotaoEsq [
+            ScrubTimeline(MX, Larg)
+        ] Senao [
+            TLArrastando = false
+        ]
+    ]
+    Se PressSel [
+        Se MenuAberto == false [
+            Se NaUI [
+                Se MY < AltUI [
+                    ClicarBotoes(BotoesUI, MX, MY, Larg)
+                ]
+                IdxL = IndiceListaSob(Larg, AltUI, BotoesUI)
+                Se IdxL >= 0 [
+                    Selecionado = IdxL
+                ]
+            ]
+        ]
+    ]
+
+    AtualizarTeclasAnt()
+    Graphics.Atualizar()
+]
+
+Graphics.Fechar()

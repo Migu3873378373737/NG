@@ -6,7 +6,7 @@
 #   - primitivas, cores, texto, camera e viewport;
 #   - texturas/sprites e roundtrip de imagem (PNG/BMP/TGA);
 #   - eventos/entrada e o loop de quadros (NG_NEXUS_MAX_QUADROS);
-#   - erros de uso com o codigo oficial NG-601.
+#   - erros de uso com o codigo oficial NG-701.
 #
 # Uso: bash testes/test_graphics.sh [caminho-do-binario]
 set -u
@@ -165,12 +165,12 @@ echo "$OUT" | grep -qx "3" || falhou "max_quadros (3 iteracoes)"
 echo "$OUT" | grep -qx "fechado" || falhou "loop encerrado"
 
 # ------------------------------------------------------------------
-echo "== Erros oficiais (NG-601) e validacao de argumentos"
+echo "== Erros oficiais (NG-701) e validacao de argumentos"
 cat > "$TMP/erros.ng" <<EOF
 Importar @graphics
 Print Graphics.Limpar("azul")
 Print Graphics.Configurar(10, 10, "X", "cpu")
-Print Graphics.Configurar(64, 64, "X", "vulkan")
+Print Graphics.Configurar(64, 64, "X", "invalido")
 Print Graphics.Configurar(64, 64, "X", "cpu")
 Print Graphics.Abrir()
 Graphics.Retangulo(0, 0, 4, 4, "corinexistente")
@@ -180,7 +180,7 @@ Print Graphics.Fechar()
 EOF
 
 OUT="$(rodar "$TMP/erros.ng")" || falhou "erros.ng (exit $?)"
-echo "$OUT" | grep -c "NG-601" | grep -qx "6" || falhou "seis erros NG-601 esperados"
+echo "$OUT" | grep -c "NG-701" | grep -qx "6" || falhou "seis erros NG-701 esperados"
 echo "$OUT" | grep -q "Nenhuma janela do Nexus Core esta aberta" || falhou "erro de janela fechada"
 echo "$OUT" | grep -q "Dimensoes invalidas" || falhou "erro de dimensoes"
 echo "$OUT" | grep -q "Renderizador deve ser" || falhou "erro de renderizador"

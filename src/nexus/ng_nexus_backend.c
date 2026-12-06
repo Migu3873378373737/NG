@@ -3,7 +3,7 @@
  *
  * A lista reflete o que foi compilado neste binario MAIS os backends
  * registrados em tempo de execucao por bibliotecas padrao nativas
- * (ng_nexus_backend_registrar — ex.: uma biblioteca @opengl ou @vulkan
+ * (ng_nexus_backend_registrar — ex.: uma biblioteca @vulkan
  * registrando um backend acelerado); a disponibilidade em tempo de execucao
  * e consultada antes de abrir.
  *

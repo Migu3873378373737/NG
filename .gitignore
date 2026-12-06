@@ -1,7 +1,14 @@
-.n3cache/
-bin/ng
-ng.zip
-*.patch
+# Build e artefatos
+bin/
+build/
+dist/
+*.o
+*.a
+*.so
+*.dll
+*.exe
+*.zip
+tmp/
 
 # Generated and temporary files
 .n3cache/
@@ -23,3 +30,7 @@ bin/ng
 /benchmark_*.rb
 /benchmark_*.php
 /benchmark_*.ts
+
+# Estado gerado pelo editor e registro local de dependencias
+/cena.json
+/Independ#U00eancia.txt.ng

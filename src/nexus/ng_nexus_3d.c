@@ -3,7 +3,7 @@
  *
  * Rasterizador de triangulos por software sobre o MESMO framebuffer 2D:
  *   - matrizes 4x4 (column-major), pipeline model -> view -> projecao;
- *   - projecao perspectiva (OpenGL) ou ortografica;
+ *   - projecao perspectiva ou ortografica;
  *   - z-buffer de profundidade (float);
  *   - clipping de triangulos contra o plano "perto" (near);
  *   - interpolacao perspectiva-correta de cor e profundidade;
@@ -69,6 +69,7 @@ static V4 m4_mul_v4(NGNexusMat4 m, V4 v) {
 }
 
 static NGNexusVec3 v3(float x, float y, float z) { NGNexusVec3 r = {x, y, z}; return r; }
+static NGNexusVec3 v3_add(NGNexusVec3 a, NGNexusVec3 b) { return v3(a.x + b.x, a.y + b.y, a.z + b.z); }
 static NGNexusVec3 v3_sub(NGNexusVec3 a, NGNexusVec3 b) { return v3(a.x - b.x, a.y - b.y, a.z - b.z); }
 static NGNexusVec3 v3_scale(NGNexusVec3 a, float s) { return v3(a.x * s, a.y * s, a.z * s); }
 static float v3_dot(NGNexusVec3 a, NGNexusVec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
@@ -178,16 +179,46 @@ void ng_nexus_3d_init(NGNexusCtx* ctx) {
     ctx->modo3d = false;
     ctx->proj3d = m4_perspective(60.0f * PI_F / 180.0f, 4.0f / 3.0f, 0.1f, 100.0f);
     ctx->view3d = m4_look_at(v3(0.0f, 0.0f, 5.0f), v3(0.0f, 0.0f, 0.0f), v3(0.0f, 1.0f, 0.0f));
+    ctx->cam_eye3d = v3(0.0f, 0.0f, 5.0f);
     ctx->perto3d = 0.1f;
+    ctx->proj3d_auto = true;
+    ctx->proj3d_fov = 60.0f;
+    ctx->proj3d_longe = 100.0f;
     ctx->luz_dir = v3_norm(v3(-0.4f, -0.7f, -1.0f));
     ctx->luz_cor = (NGNexusCor){255, 255, 255, 255};
+    ctx->luz_intensidade = 1.0f;              /* fator de intensidade do sol */
     ctx->ambiente3d = (NGNexusCor){32, 32, 32, 255};
+    ctx->ambiente_intensidade = 1.0f;         /* fator de intensidade ambiental */
+    ctx->n_luzes = 0;                  /* nenhuma luz local por padrao */
+    ctx->sombra3d = false;             /* campo precisa ser inicializado */
     ctx->culling3d = false;
     ctx->zbuf = NULL;
     ctx->zbuf_l = ctx->zbuf_a = 0;
     ctx->malhas = NULL;
     ctx->malhas_cap = 0;
     ctx->malhas_uso = 0;
+    /* editor 3d: sombras + gizmo */
+    ctx->sombra_sol.mapa.depth = NULL;
+    ctx->sombra_sol.mapa.l = 0;
+    ctx->sombra_sol.mapa.a = 0;
+    ctx->sombra_sol.mapa.valido = 0;
+    ctx->sombra_sol.eye = v3(0, 0, 0);
+    ctx->sombra_sol.center = v3(0, 0, 0);
+    ctx->sombra_sol.hw = 50.0f;
+    ctx->sombra_sol.hh = 50.0f;
+    ctx->sombra_sol.view = m4_ident();
+    ctx->sombra_sol.proj = m4_ortho(-50.0f, 50.0f, -50.0f, 50.0f, 0.0f, 1.0f);
+    for (int i = 0; i < NG_NEXUS_MAX_LUZES; i++) {
+        ctx->sombra_luz[i].mapa.depth = NULL;
+        ctx->sombra_luz[i].mapa.l = 0;
+        ctx->sombra_luz[i].mapa.a = 0;
+        ctx->sombra_luz[i].mapa.valido = 0;
+    }
+    ctx->sombra_n_desenhos = 0;
+    ctx->gizmo_modo = 0;                    /* 0=none 1=move 2=rotate 3=scale */
+    ctx->gizmo_piv = v3(0, 0, 0);
+    ctx->gizmo_tamanho = 1.5f;
+    ctx->gizmo_cor = (NGNexusCor){68, 136, 255, 255};
 }
 
 void ng_nexus_3d_liberar_zbuf(NGNexusCtx* ctx) {
@@ -257,6 +288,7 @@ bool ng_nexus_camera3d(NGNexusVec3 eye, NGNexusVec3 center, NGNexusVec3 up) {
     if (!ctx) return false;
     ng_nexus_trava_lock(&ctx->trava);
     ctx->view3d = m4_look_at(eye, center, up);
+    ctx->cam_eye3d = eye;
     ng_nexus_trava_unlock(&ctx->trava);
     return true;
 }
@@ -267,6 +299,11 @@ bool ng_nexus_projecao3d(float fov_graus, float aspecto, float perto, float long
     if (!ctx) return false;
     if (fov_graus <= 1.0f || fov_graus >= 179.0f) return false;
     ng_nexus_trava_lock(&ctx->trava);
+    ctx->proj3d_auto = aspecto <= 0.0f;
+    ctx->proj3d_fov = fov_graus;
+    ctx->proj3d_longe = longe;
+    if (ctx->proj3d_auto)  /* 0 = automatico: aspecto do framebuffer/viewport */
+        aspecto = (ctx->fb_l > 0 && ctx->fb_a > 0) ? (float)ctx->fb_l / (float)ctx->fb_a : 4.0f / 3.0f;
     ctx->proj3d = m4_perspective(fov_graus * PI_F / 180.0f, aspecto, perto, longe);
     ctx->perto3d = perto < 1e-4f ? 1e-4f : perto;
     ng_nexus_trava_unlock(&ctx->trava);
@@ -281,6 +318,7 @@ bool ng_nexus_projecao_orto3d(float esq, float dir, float baixo, float cima,
     ng_nexus_trava_lock(&ctx->trava);
     ctx->proj3d = m4_ortho(esq, dir, baixo, cima, perto, longe);
     ctx->perto3d = perto < 1e-4f ? 1e-4f : perto;
+    ctx->proj3d_auto = false;
     ng_nexus_trava_unlock(&ctx->trava);
     return true;
 }
@@ -295,6 +333,9 @@ bool ng_nexus_camera3d_resetar(void) {
     int a = ctx->fb_a > 0 ? ctx->fb_a : 480;
     ctx->proj3d = m4_perspective(60.0f * PI_F / 180.0f, (float)l / (float)a, 0.1f, 100.0f);
     ctx->perto3d = 0.1f;
+    ctx->proj3d_auto = true;
+    ctx->proj3d_fov = 60.0f;
+    ctx->proj3d_longe = 100.0f;
     ng_nexus_trava_unlock(&ctx->trava);
     return true;
 }
@@ -316,6 +357,123 @@ bool ng_nexus_ambiente3d(NGNexusCor cor) {
     if (!ctx) return false;
     ng_nexus_trava_lock(&ctx->trava);
     ctx->ambiente3d = cor;
+    ctx->ambiente_intensidade = 1.0f;      /* padrao: ambiente cheio */
+    ng_nexus_trava_unlock(&ctx->trava);
+    return true;
+}
+
+bool ng_nexus_luz_sol3d(NGNexusVec3 direcao, NGNexusCor cor, float intensidade) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    ng_nexus_init();
+    if (!ctx) return false;
+    if (intensidade < 0.0f) intensidade = 0.0f;
+    if (intensidade > 16.0f) intensidade = 16.0f;
+    ng_nexus_trava_lock(&ctx->trava);
+    ctx->luz_dir = v3_norm(direcao);
+    ctx->luz_cor = cor;
+    ctx->luz_intensidade = intensidade;    /* WorldEnvironment / Sol */
+    ng_nexus_trava_unlock(&ctx->trava);
+    return true;
+}
+
+bool ng_nexus_ambiente3d_intensidade(NGNexusCor cor, float intensidade) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    ng_nexus_init();
+    if (!ctx) return false;
+    if (intensidade < 0.0f) intensidade = 0.0f;
+    if (intensidade > 16.0f) intensidade = 16.0f;
+    ng_nexus_trava_lock(&ctx->trava);
+    ctx->ambiente3d = cor;
+    ctx->ambiente_intensidade = intensidade; /* WorldEnvironment: luz ambiente */
+    ng_nexus_trava_unlock(&ctx->trava);
+    return true;
+}
+
+bool ng_nexus_sombra3d_qualidade(int resolucao) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    ng_nexus_init();
+    if (!ctx) return false;
+    if (resolucao < 64) resolucao = 64;
+    if (resolucao > 1024) resolucao = 1024;
+    bool mudou = (ctx->sombra_sol.mapa.l != resolucao) || (ctx->sombra_sol.mapa.a != resolucao);
+    ng_nexus_trava_lock(&ctx->trava);
+    ctx->sombra_sol.mapa.l = resolucao;
+    ctx->sombra_sol.mapa.a = resolucao;
+    if (mudou) ctx->sombra_sol.mapa.valido = 0;   /* forca realocacao no proximo frame */
+    ng_nexus_trava_unlock(&ctx->trava);
+    return true;
+}
+
+bool ng_nexus_sombra3d(bool ativo) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    ng_nexus_init();
+    if (!ctx) return false;
+    ng_nexus_trava_lock(&ctx->trava);
+    ctx->sombra3d = ativo;
+    ng_nexus_trava_unlock(&ctx->trava);
+    return true;
+}
+
+bool ng_nexus_luzes_limpar3d(void) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    ng_nexus_init();
+    if (!ctx) return false;
+    ng_nexus_trava_lock(&ctx->trava);
+    ctx->n_luzes = 0;
+    ng_nexus_trava_unlock(&ctx->trava);
+    return true;
+}
+
+bool ng_nexus_luz_ponto3d(NGNexusVec3 pos, NGNexusCor cor, float intensidade, float alcance) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    ng_nexus_init();
+    if (!ctx) return false;
+    if (intensidade < 0.0f) intensidade = 0.0f;
+    if (alcance < 0.001f) alcance = 0.001f;
+    ng_nexus_trava_lock(&ctx->trava);
+    if (ctx->n_luzes >= NG_NEXUS_MAX_LUZES) {
+        ng_nexus_trava_unlock(&ctx->trava);
+        return false;
+    }
+    NGNexusLuzLocal* l = &ctx->luzes[ctx->n_luzes++];
+    l->tipo = 0;
+    l->pos = pos;
+    l->dir = v3(0.0f, -1.0f, 0.0f);
+    l->cor = cor;
+    l->intensidade = intensidade;
+    l->alcance = alcance;
+    l->cos_interno = 1.0f;
+    l->cos_externo = -1.0f;
+    ng_nexus_trava_unlock(&ctx->trava);
+    return true;
+}
+
+bool ng_nexus_luz_spot3d(NGNexusVec3 pos, NGNexusVec3 dir, NGNexusCor cor,
+                        float intensidade, float alcance, float abertura_graus) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    ng_nexus_init();
+    if (!ctx) return false;
+    if (intensidade < 0.0f) intensidade = 0.0f;
+    if (alcance < 0.001f) alcance = 0.001f;
+    if (abertura_graus <= 0.0f) abertura_graus = 1.0f;
+    if (abertura_graus >= 180.0f) abertura_graus = 179.0f;
+    ng_nexus_trava_lock(&ctx->trava);
+    if (ctx->n_luzes >= NG_NEXUS_MAX_LUZES) {
+        ng_nexus_trava_unlock(&ctx->trava);
+        return false;
+    }
+    NGNexusLuzLocal* l = &ctx->luzes[ctx->n_luzes++];
+    l->tipo = 1;
+    l->pos = pos;
+    l->dir = v3_norm(dir);
+    l->cor = cor;
+    l->intensidade = intensidade;
+    l->alcance = alcance;
+    /* cone externo = abertura; interno = 60% da abertura (transicao suave). */
+    float ext = abertura_graus * 0.5f * PI_F / 180.0f;
+    float in  = ext * 0.6f;
+    l->cos_externo = cosf(ext);
+    l->cos_interno = cosf(in);
     ng_nexus_trava_unlock(&ctx->trava);
     return true;
 }
@@ -625,8 +783,173 @@ int ng_nexus_malha_engrenagem(float raio_interno, float raio_externo, float larg
     return malha_registrar_soup(&s);
 }
 
-/* ======================= Rasterizacao 3D ======================= */
+/* ======================= Iluminacao / Sombras / Gizmo ======================= */
 
+static float edge(float ax, float ay, float bx, float by, float px, float py);
+
+/* Testa o ponto `p` (espaço de mundo, ja transformado pelo modelo) contra o
+   mapa de sombra da luz `sl`. Devolve true se estah na sombra (oculto).
+   depth_out: profundidade linear na luz (para comparacao). */
+static bool sombra_testar(NGNexusCtx* ctx, NGNexusSombraLuz* sl, NGNexusVec3 p, float ndl,
+                          float* depth_out, float* px_out, float* py_out) {
+    (void)ctx;
+    if (!sl || !sl->mapa.valido || !sl->mapa.depth) return false;
+    V4 pw = m4_mul_v4(sl->view, (V4){p.x, p.y, p.z, 1.0f});
+    float dist = -pw.z;   /* distancia ao longo da direcao da luz (>0 a frente) */
+    if (dist <= 0.0f) return false;  /* atras da luz: sem sombra */
+    /* coordenadas na camera -> mapa de profundidade */
+    float fx = (pw.x / (2.0f * sl->hw) + 0.5f) * (float)(sl->mapa.l - 1);
+    float fy = (1.0f - (pw.y / (2.0f * sl->hh) + 0.5f)) * (float)(sl->mapa.a - 1);
+    if (px_out) *px_out = fx;
+    if (py_out) *py_out = fy;
+    if (depth_out) *depth_out = dist;
+    if (fx < 0.0f || fy < 0.0f ||
+        fx > (float)(sl->mapa.l - 1) || fy > (float)(sl->mapa.a - 1))
+        return false;  /* fora do frustum da sombra: sem sombra */
+    size_t idx = (size_t)((int)fy * (int)sl->mapa.l + (int)fx);
+    float sombra = sl->mapa.depth[idx];
+    /* Bias proporcional ao slope: o gradiente de profundidade por texel
+       cresce quando a superficie fica rasante a luz (evita acne/faixas). */
+    float texel = (2.0f * sl->hw) / (float)(sl->mapa.l > 1 ? sl->mapa.l - 1 : 1);
+    float nd = ndl < 0.0f ? 0.0f : (ndl > 1.0f ? 1.0f : ndl);
+    float bias = 0.02f + texel * sqrtf(fmaxf(0.0f, 1.0f - nd * nd)) / (nd < 0.05f ? 0.05f : nd);
+    if (bias > texel * 2.0f) bias = texel * 2.0f;
+    /* fragmento mais longe da luz que o mapa = ha algo mais proximo = sombra */
+    return dist > sombra + bias;
+}
+
+/* Renderiza o mapa de profundidade da luz `sl` a partir dos desenhos registrados. */
+static void sombra_renderizar(NGNexusCtx* ctx, NGNexusSombraLuz* sl) {
+    if (!sl || !sl->mapa.valido || !sl->mapa.depth) return;
+    float* map = sl->mapa.depth;
+    int w = sl->mapa.l;
+    int h = sl->mapa.a;
+    /* O mapa e reconstruido a cada quadro (senao sobras de quadros antigos
+       ficam como oclusores permanentes). */
+    for (size_t i = 0, n = (size_t)w * (size_t)h; i < n; i++) map[i] = 1e30f;
+    for (int d = 0; d < ctx->sombra_n_desenhos; d++) {
+        NGNexusDesenhoSombra* dsc = &ctx->sombra_desenhos[d];
+        NGNexusMalha3D* m = malha_por_id(ctx, dsc->malha);
+        if (!m || !m->verts || m->n_verts < 3) continue;
+        NGNexusMat4 mvp = m4_mul(sl->view, dsc->modelo);
+        size_t ntris = m->n_verts / 3;
+        for (size_t t = 0; t < ntris; t++) {
+            const NGNexusVertice3D* tri = &m->verts[t * 3];
+            NGNexusVec3 A = v3(0, 0, 0), B = v3(0, 0, 0), C = v3(0, 0, 0);
+            V4 wa = m4_mul_v4(mvp, (V4){tri[0].x, tri[0].y, tri[0].z, 1.0f});
+            V4 wb = m4_mul_v4(mvp, (V4){tri[1].x, tri[1].y, tri[1].z, 1.0f});
+            V4 wc = m4_mul_v4(mvp, (V4){tri[2].x, tri[2].y, tri[2].z, 1.0f});
+            A = v3(wa.x, wa.y, wa.z); B = v3(wb.x, wb.y, wb.z); C = v3(wc.x, wc.y, wc.z);
+            /* espaco de vista -> pixels do mapa; profundidade = distancia a luz */
+            float ax = (A.x / (2.0f * sl->hw) + 0.5f) * (float)(w - 1);
+            float ay = (1.0f - (A.y / (2.0f * sl->hh) + 0.5f)) * (float)(h - 1);
+            float az = -A.z;
+            float bx = (B.x / (2.0f * sl->hw) + 0.5f) * (float)(w - 1);
+            float by = (1.0f - (B.y / (2.0f * sl->hh) + 0.5f)) * (float)(h - 1);
+            float bz = -B.z;
+            float cx2 = (C.x / (2.0f * sl->hw) + 0.5f) * (float)(w - 1);
+            float cy2 = (1.0f - (C.y / (2.0f * sl->hh) + 0.5f)) * (float)(h - 1);
+            float cz2 = -C.z;
+            float area = edge(ax, ay, bx, by, cx2, cy2);
+            if (fabsf(area) < 1e-9f) continue;
+            float inv_area = 1.0f / area;
+            int minx = (int)floorf(fminf(ax, fminf(bx, cx2)));
+            int maxx = (int)ceilf(fmaxf(ax, fmaxf(bx, cx2)));
+            int miny = (int)floorf(fminf(ay, fminf(by, cy2)));
+            int maxy = (int)ceilf(fmaxf(ay, fmaxf(by, cy2)));
+            if (minx < 0) minx = 0;
+            if (miny < 0) miny = 0;
+            if (maxx > w - 1) maxx = w - 1;
+            if (maxy > h - 1) maxy = h - 1;
+            if (minx > maxx || miny > maxy) continue;
+            for (int y = miny; y <= maxy; y++) {
+                float py = (float)y + 0.5f;
+                for (int x = minx; x <= maxx; x++) {
+                    float px = (float)x + 0.5f;
+                    float w0 = edge(bx, by, cx2, cy2, px, py) * inv_area;
+                    float w1 = edge(cx2, cy2, ax, ay, px, py) * inv_area;
+                    float w2 = edge(ax, ay, bx, by, px, py) * inv_area;
+                    bool dentro = (w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f);
+                    if (!dentro) continue;
+                    float depth = w0 * az + w1 * bz + w2 * cz2;
+                    if (depth <= 0.0f) continue;  /* atras da luz nao oclui */
+                    size_t idx = (size_t)y * (size_t)w + (size_t)x;
+                    if (depth < map[idx]) map[idx] = depth;
+                }
+            }
+        }
+    }
+}
+
+/* Renderiza/valida um quadro de sombras (sol + luzes locais). Chamado por quadro. */
+void ng_nexus_sombra_frame(NGNexusCtx* ctx) {
+    if (!ctx || !ctx->sombra3d) return;
+    NGNexusSombraLuz* sl = &ctx->sombra_sol;
+    if (!sl->mapa.valido) {
+        int sz = sl->mapa.l > 0 ? sl->mapa.l : 256;
+        if (sz < 64) sz = 64;
+        if (sz > 1024) sz = 1024;
+        sl->mapa.l = sz;
+        sl->mapa.a = sz;
+        free(sl->mapa.depth);
+        sl->mapa.depth = (float*)malloc(sizeof(float) * (size_t)sz * (size_t)sz);
+        if (sl->mapa.depth) {
+            size_t n = (size_t)sz * (size_t)sz;
+            for (size_t i = 0; i < n; i++) sl->mapa.depth[i] = 1e30f;
+            sl->mapa.valido = 1;
+        }
+    }
+    if (sl->mapa.valido) {
+        NGNexusVec3 sun_eye = v3_scale(ctx->luz_dir, -100.0f);
+        NGNexusVec3 sun_center = v3(0.0f, 0.0f, 0.0f);
+        sl->eye = sun_eye;
+        sl->center = sun_center;
+        sl->hw = 50.0f;
+        sl->hh = 50.0f;
+        sl->view = m4_look_at(sun_eye, sun_center, v3(0, 1, 0));
+        sl->proj = m4_ortho(-50.0f, 50.0f, -50.0f, 50.0f, 0.0f, 1.0f);
+        sombra_renderizar(ctx, sl);
+    }
+    for (int i = 0; i < ctx->n_luzes; i++) {
+        NGNexusSombraLuz* lsl = &ctx->sombra_luz[i];
+        if (lsl->mapa.valido) {
+            sombra_renderizar(ctx, lsl);
+            continue;
+        }
+        const NGNexusLuzLocal* l = &ctx->luzes[i];
+        lsl->eye = l->pos;
+        if (l->tipo == 1) {
+            NGNexusVec3 center = v3_add(l->pos, v3_scale(l->dir, 50.0f));
+            lsl->center = center;
+            lsl->hw = 60.0f;
+            lsl->hh = 60.0f;
+        } else {
+            lsl->center = v3(0, 0, 0);
+            lsl->hw = (l->alcance > 2.0f) ? l->alcance : 2.0f;
+            lsl->hh = (l->alcance > 2.0f) ? l->alcance : 2.0f;
+        }
+        NGNexusMat4 view = m4_look_at(lsl->eye, lsl->center, v3(0, 1, 0));
+        NGNexusMat4 proj = m4_ortho(-lsl->hw, lsl->hw, -lsl->hh, lsl->hh, 0.0f, 1.0f);
+        lsl->view = view;
+        lsl->proj = proj;
+        if (lsl->mapa.l <= 0) { lsl->mapa.l = 256; lsl->mapa.a = 256; }
+        if (lsl->mapa.l < 64) lsl->mapa.l = 64;
+        if (lsl->mapa.a < 64) lsl->mapa.a = 64;
+        if (!lsl->mapa.valido) {
+            free(lsl->mapa.depth);
+            lsl->mapa.depth = (float*)malloc(sizeof(float) * (size_t)lsl->mapa.l * (size_t)lsl->mapa.a);
+            if (!lsl->mapa.depth) { lsl->mapa.valido = 0; continue; }
+            size_t n2 = (size_t)lsl->mapa.l * (size_t)lsl->mapa.a;
+            for (size_t q = 0; q < n2; q++) lsl->mapa.depth[q] = 1e30f;
+            lsl->mapa.valido = 1;
+        }
+        sombra_renderizar(ctx, lsl);
+    }
+    /* O registro e consumido neste frame: desenha novamente no proximo update. */
+    ctx->sombra_n_desenhos = 0;
+}
+
+/* Prepara o mapa do sol e renderiza (chamado periodicamente). */
 typedef struct {
     float sx, sy;        /* posicao em pixels (centro do pixel em .5) */
     float z;             /* ndc z (-1..1) */
@@ -634,16 +957,24 @@ typedef struct {
     float z_over_w;
     float r, g, b;       /* cor sombreada 0..1 */
     float cr_w, cg_w, cb_w;  /* cor * invw */
+    float wx_w, wy_w, wz_w;  /* posicao de mundo * invw (sombra por pixel) */
+    float sr_w, sg_w, sb_w;  /* contribuicao do sol * invw */
+    float ndl_w;            /* N.L do sol * invw (bias do mapa) */
 } TV;
 
 /* vertice em espaco de visao + cor sombreada (antes da projecao) */
 typedef struct {
     float x, y, z;
     float r, g, b;
+    float wx, wy, wz;    /* posicao de mundo */
+    float sr, sg, sb;    /* contribuicao do sol (para sombra por pixel) */
+    float ndl;           /* N.L do sol */
 } VV;
 
 static void put3d(NGNexusCtx* ctx, int x, int y, float z, uint8_t r, uint8_t g, uint8_t b) {
     if (!ctx->fb) return;
+    /* Fora do volume NDC (inclusive NaN): descarta em vez de gravar no zbuffer. */
+    if (!(z >= -1.0f && z <= 1.0f)) return;
     if (x < ctx->clip_x || y < ctx->clip_y ||
         x >= ctx->clip_x + ctx->clip_l || y >= ctx->clip_y + ctx->clip_a) return;
     if (x < 0 || y < 0 || x >= ctx->fb_l || y >= ctx->fb_a) return;
@@ -666,8 +997,8 @@ static void raster_tri(NGNexusCtx* ctx, TV a, TV b, TV c) {
     if (fabsf(area) < 1e-9f) return;
 
     if (ctx->culling3d) {
-        /* CCW frontal em NDC; em tela y invertido => sinal invertido */
-        if (area < 0.0f) return;   /* face traseira (CW na tela) */
+        /* Frontal CCW em NDC vira area negativa com y de tela invertido. */
+        if (area > 0.0f) return;   /* face traseira */
     }
 
     int minx = (int)floorf(fminf(a.sx, fminf(b.sx, c.sx)));
@@ -687,11 +1018,17 @@ static void raster_tri(NGNexusCtx* ctx, TV a, TV b, TV c) {
 
     for (int y = miny; y < maxy; y++) {
         float py = (float)y + 0.5f;
+        float px = (float)minx + 0.5f;
+        /* Edges incrementais: 1 soma por pixel em vez de 3 produtos. */
+        float e0 = edge(b.sx, b.sy, c.sx, c.sy, px, py);
+        float e1 = edge(c.sx, c.sy, a.sx, a.sy, px, py);
+        float e2 = edge(a.sx, a.sy, b.sx, b.sy, px, py);
+        float d0 = b.sy - c.sy, d1 = c.sy - a.sy, d2 = a.sy - b.sy;
         for (int x = minx; x < maxx; x++) {
-            float px = (float)x + 0.5f;
-            float w0 = edge(b.sx, b.sy, c.sx, c.sy, px, py) * inv_area;
-            float w1 = edge(c.sx, c.sy, a.sx, a.sy, px, py) * inv_area;
-            float w2 = edge(a.sx, a.sy, b.sx, b.sy, px, py) * inv_area;
+            float w0 = e0 * inv_area;
+            float w1 = e1 * inv_area;
+            float w2 = e2 * inv_area;
+            e0 += d0; e1 += d1; e2 += d2;
             if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) continue;
 
             float invw = w0 * a.invw + w1 * b.invw + w2 * c.invw;
@@ -699,18 +1036,43 @@ static void raster_tri(NGNexusCtx* ctx, TV a, TV b, TV c) {
             float zw = w0 * a.z_over_w + w1 * b.z_over_w + w2 * c.z_over_w;
             float z = zw / invw;                 /* ndc z perspectiva-correto */
 
+            /* Early-z: fragmento ocluido nao paga interpolacao de cor. */
+            if (ctx->zbuf && ctx->zbuf_l == ctx->fb_l && ctx->zbuf_a == ctx->fb_a) {
+                size_t zi = (size_t)y * (size_t)ctx->fb_l + (size_t)x;
+                if (z >= ctx->zbuf[zi]) continue;
+            }
+
             float crw = w0 * a.cr_w + w1 * b.cr_w + w2 * c.cr_w;
             float cgw = w0 * a.cg_w + w1 * b.cg_w + w2 * c.cg_w;
             float cbw = w0 * a.cb_w + w1 * b.cb_w + w2 * c.cb_w;
             float wsum = invw;
             float r = crw / wsum, g = cgw / wsum, bl = cbw / wsum;
 
+            /* Sombra do sol por pixel (a luz ja foi aplicada por vertice). */
+            if (ctx->sombra3d) {
+                float wx = (w0 * a.wx_w + w1 * b.wx_w + w2 * c.wx_w) / invw;
+                float wy = (w0 * a.wy_w + w1 * b.wy_w + w2 * c.wy_w) / invw;
+                float wz = (w0 * a.wz_w + w1 * b.wz_w + w2 * c.wz_w) / invw;
+                float ndl = (w0 * a.ndl_w + w1 * b.ndl_w + w2 * c.ndl_w) / invw;
+                if (sombra_testar(ctx, &ctx->sombra_sol, v3(wx, wy, wz), ndl, NULL, NULL, NULL)) {
+                    r -= (w0 * a.sr_w + w1 * b.sr_w + w2 * c.sr_w) / invw;
+                    g -= (w0 * a.sg_w + w1 * b.sg_w + w2 * c.sg_w) / invw;
+                    bl -= (w0 * a.sb_w + w1 * b.sb_w + w2 * c.sb_w) / invw;
+                    if (r < 0.0f) r = 0.0f;
+                    if (g < 0.0f) g = 0.0f;
+                    if (bl < 0.0f) bl = 0.0f;
+                }
+            }
+
             int ri = (int)(r * 255.0f + 0.5f);
             int gi = (int)(g * 255.0f + 0.5f);
             int bi = (int)(bl * 255.0f + 0.5f);
-            if (ri < 0) ri = 0; if (ri > 255) ri = 255;
-            if (gi < 0) gi = 0; if (gi > 255) gi = 255;
-            if (bi < 0) bi = 0; if (bi > 255) bi = 255;
+            if (ri < 0) ri = 0;
+            if (ri > 255) ri = 255;
+            if (gi < 0) gi = 0;
+            if (gi > 255) gi = 255;
+            if (bi < 0) bi = 0;
+            if (bi > 255) bi = 255;
 
             put3d(ctx, x, y, z, (uint8_t)ri, (uint8_t)gi, (uint8_t)bi);
         }
@@ -725,14 +1087,21 @@ static bool project(NGNexusCtx* ctx, VV v, TV* out) {
     float ndcx = clip.x * invw;
     float ndcy = clip.y * invw;
     float ndcz = clip.z * invw;
-    float W = (float)ctx->fb_l, H = (float)ctx->fb_a;
-    out->sx = (ndcx * 0.5f + 0.5f) * W;
-    out->sy = (1.0f - (ndcy * 0.5f + 0.5f)) * H;
+    /* viewport = clip retangulo (tela toda quando nao definido) */
+    float ox = ctx->clip_l > 0 ? (float)ctx->clip_x : 0.0f;
+    float oy = ctx->clip_l > 0 ? (float)ctx->clip_y : 0.0f;
+    float W = ctx->clip_l > 0 ? (float)ctx->clip_l : (float)ctx->fb_l;
+    float H = ctx->clip_a > 0 ? (float)ctx->clip_a : (float)ctx->fb_a;
+    out->sx = ox + (ndcx * 0.5f + 0.5f) * W;
+    out->sy = oy + (1.0f - (ndcy * 0.5f + 0.5f)) * H;
     out->z = ndcz;
     out->invw = invw;
     out->z_over_w = ndcz * invw;
     out->r = v.r; out->g = v.g; out->b = v.b;
     out->cr_w = v.r * invw; out->cg_w = v.g * invw; out->cb_w = v.b * invw;
+    out->wx_w = v.wx * invw; out->wy_w = v.wy * invw; out->wz_w = v.wz * invw;
+    out->sr_w = v.sr * invw; out->sg_w = v.sg * invw; out->sb_w = v.sb * invw;
+    out->ndl_w = v.ndl * invw;
     return true;
 }
 
@@ -755,6 +1124,13 @@ static int clip_near(VV in[3], VV* out, float znear_limite) {
             ix.r = prev.r + t * (cur.r - prev.r);
             ix.g = prev.g + t * (cur.g - prev.g);
             ix.b = prev.b + t * (cur.b - prev.b);
+            ix.wx = prev.wx + t * (cur.wx - prev.wx);
+            ix.wy = prev.wy + t * (cur.wy - prev.wy);
+            ix.wz = prev.wz + t * (cur.wz - prev.wz);
+            ix.sr = prev.sr + t * (cur.sr - prev.sr);
+            ix.sg = prev.sg + t * (cur.sg - prev.sg);
+            ix.sb = prev.sb + t * (cur.sb - prev.sb);
+            ix.ndl = prev.ndl + t * (cur.ndl - prev.ndl);
             if (n < 4) out[n++] = ix;
         }
         if (cur_in) { if (n < 4) out[n++] = cur; }
@@ -762,24 +1138,242 @@ static int clip_near(VV in[3], VV* out, float znear_limite) {
     return n;
 }
 
-/* Lambert simples em espaco de mundo:
-   shade = ambiente + luz_dir * max-dot (usa fabs p/ robustez de winding). */
+/* Tonemap ACES (aprox.): comprime highlights em vez de clipar em branco. */
+static float tomap(float x) {
+    if (x <= 0.0f) return 0.0f;
+    float r = x * (2.51f * x + 0.03f) / (x * (2.43f * x + 0.59f) + 0.14f);
+    return r > 1.0f ? 1.0f : r;
+}
+
+/* Iluminacao em espaco de mundo:
+   ambiente + direcional (fabs p/ robustez de winding) + luzes locais
+   (ponto/spot com atenuacao e cone). Normais e posicao sao transformadas
+   pelo modelo do objeto. */
 static void shade(NGNexusCtx* ctx, NGNexusMat4 modelo,
-                  const NGNexusVertice3D* v, float out_rgb[3]) {
+                  const NGNexusVertice3D* v, float out_rgb[3],
+                  float out_sun[3], float* out_ndl) {
     NGNexusVec3 n = v3_norm(m4_mul_dir3(modelo, v3(v->nx, v->ny, v->nz)));
-    float d = fabsf(v3_dot(n, v3_scale(ctx->luz_dir, -1.0f)));
-    float lr = ctx->ambiente3d.r / 255.0f + d * (ctx->luz_cor.r / 255.0f);
-    float lg = ctx->ambiente3d.g / 255.0f + d * (ctx->luz_cor.g / 255.0f);
-    float lb = ctx->ambiente3d.b / 255.0f + d * (ctx->luz_cor.b / 255.0f);
+
+    /* Posição do vértice em espaço de mundo */
+    V4 wp4 = m4_mul_v4(modelo, (V4){v->x, v->y, v->z, 1.0f});
+    NGNexusVec3 wp = v3(wp4.x, wp4.y, wp4.z);
+
+    /* Vetor de visão (câmera) */
+    NGNexusVec3 V = v3_norm(v3_sub(ctx->cam_eye3d, wp));
+    /* Duas faces: normal sempre voltada para o observador. */
+    if (v3_dot(n, V) < 0.0f) n = v3_scale(n, -1.0f);
+
+    /* 1. Luz Direcional (Sun Light) — WorldEnvironment / Directional Light */
+    NGNexusVec3 L_sun = v3_norm(v3_scale(ctx->luz_dir, -1.0f));
+    float ndl_sun = fmaxf(0.0f, v3_dot(n, L_sun));
+
+    /* Iluminacao global (WorldEnvironment): luz ambiente + sol, com intensidades proprias */
+    float ar = (ctx->ambiente3d.r / 255.0f) * ctx->ambiente_intensidade;
+    float ag = (ctx->ambiente3d.g / 255.0f) * ctx->ambiente_intensidade;
+    float ab = (ctx->ambiente3d.b / 255.0f) * ctx->ambiente_intensidade;
+
+    float lr = ar;
+    float lg = ag;
+    float lb = ab;
+    float sr = 0.0f, sg = 0.0f, sb = 0.0f;
+
+    if (ndl_sun > 0.0f) {
+        /* Sombras (shadow mapping): sol projeta sombra do occluder mais proximo */
+        bool no_sol = false;
+        if (ctx->sombra3d) {
+            no_sol = sombra_testar(ctx, &ctx->sombra_sol, wp, ndl_sun, NULL, NULL, NULL);
+        }
+        if (!no_sol) {
+            float sun_f = ndl_sun * ctx->luz_intensidade;
+            sr += sun_f * (ctx->luz_cor.r / 255.0f);
+            sg += sun_f * (ctx->luz_cor.g / 255.0f);
+            sb += sun_f * (ctx->luz_cor.b / 255.0f);
+
+            /* Specular Sun Light (Blinn-Phong) */
+            NGNexusVec3 H_sun = v3_norm(v3_add(L_sun, V));
+            float spec_sun = powf(fmaxf(0.0f, v3_dot(n, H_sun)), 32.0f) * 0.3f;
+            sr += spec_sun * (ctx->luz_cor.r / 255.0f);
+            sg += spec_sun * (ctx->luz_cor.g / 255.0f);
+            sb += spec_sun * (ctx->luz_cor.b / 255.0f);
+            lr += sr;
+            lg += sg;
+            lb += sb;
+        }
+    }
+
+    /* 2. Luzes Locais (Point Light e Spot Light) — iluminam tudo ao redor */
+    for (int i = 0; i < ctx->n_luzes; i++) {
+        const NGNexusLuzLocal* l = &ctx->luzes[i];
+        NGNexusVec3 toL = v3_sub(l->pos, wp);
+        float dist = sqrtf(v3_dot(toL, toL));
+        if (dist > l->alcance) continue;
+        NGNexusVec3 L = v3_norm(toL);
+        float ndl = v3_dot(n, L);
+
+        /* Wrap lighting: ilumina superficies ao redor mesmo que nao apontem diretamente para a luz */
+        float wrap_ndl = fmaxf(0.0f, ndl) * 0.75f + 0.25f;
+
+        /* Atenuação suave e ampla */
+        float att = 1.0f - (dist / l->alcance);
+        if (att < 0.0f) att = 0.0f;
+        att = att * att;
+
+        /* Cone para Spot Light */
+        float cone = 1.0f;
+        if (l->tipo == 1) {
+            float cd = v3_dot(v3_scale(L, -1.0f), l->dir);
+            if (cd <= l->cos_externo) continue;
+            if (cd < l->cos_interno) {
+                cone = (cd - l->cos_externo) / (l->cos_interno - l->cos_externo);
+            }
+        }
+
+        float f_diff = wrap_ndl * att * cone * l->intensidade;
+        NGNexusVec3 H = v3_norm(v3_add(L, V));
+        float f_spec = powf(fmaxf(0.0f, v3_dot(n, H)), 32.0f) * att * cone * l->intensidade * 0.4f;
+
+        float total_f = f_diff + f_spec;
+        /* Sombras (shadow mapping): luz local nao ilumina o que esta na sombra */
+        if (ctx->sombra3d) {
+            float dpt = 0, px2 = 0, py2 = 0;
+            if (sombra_testar(ctx, &ctx->sombra_luz[i], wp, fmaxf(ndl, 0.0f), &dpt, &px2, &py2)) {
+                total_f = 0.0f;
+            }
+        }
+        lr += total_f * (l->cor.r / 255.0f);
+        lg += total_f * (l->cor.g / 255.0f);
+        lb += total_f * (l->cor.b / 255.0f);
+    }
+
+    /* ILUMINAÇÃO AMBIENTE MÍNIMA: nunca luz total 0 (objetos não ficam puros pretos) */
+    const float NG_AMB_MIN = 0.1f;
+    if (lr < NG_AMB_MIN) lr = NG_AMB_MIN;
+    if (lg < NG_AMB_MIN) lg = NG_AMB_MIN;
+    if (lb < NG_AMB_MIN) lb = NG_AMB_MIN;
+
     out_rgb[0] = (v->r / 255.0f) * lr;
     out_rgb[1] = (v->g / 255.0f) * lg;
     out_rgb[2] = (v->b / 255.0f) * lb;
-    if (out_rgb[0] > 1.0f) out_rgb[0] = 1.0f;
-    if (out_rgb[1] > 1.0f) out_rgb[1] = 1.0f;
-    if (out_rgb[2] > 1.0f) out_rgb[2] = 1.0f;
-    if (out_rgb[0] < 0.0f) out_rgb[0] = 0.0f;
-    if (out_rgb[1] < 0.0f) out_rgb[1] = 0.0f;
-    if (out_rgb[2] < 0.0f) out_rgb[2] = 0.0f;
+
+    /* tonemap (comprime highlights: sem blocos brancos estourados) + piso */
+    const float NG_OUT_MIN = 0.02f;
+    out_rgb[0] = tomap(out_rgb[0]);
+    out_rgb[1] = tomap(out_rgb[1]);
+    out_rgb[2] = tomap(out_rgb[2]);
+    if (out_rgb[0] < NG_OUT_MIN) out_rgb[0] = NG_OUT_MIN;
+    if (out_rgb[1] < NG_OUT_MIN) out_rgb[1] = NG_OUT_MIN;
+    if (out_rgb[2] < NG_OUT_MIN) out_rgb[2] = NG_OUT_MIN;
+    out_sun[0] = sr;
+    out_sun[1] = sg;
+    out_sun[2] = sb;
+    if (out_ndl) *out_ndl = ndl_sun;
+}
+
+/* ======================= Gizmo de transformacao ======================= */
+
+static bool gizmo_project(NGNexusCtx* ctx, NGNexusVec3 world, float* sx, float* sy, float* z) {
+    V4 w = m4_mul_v4(ctx->view3d, (V4){world.x, world.y, world.z, 1.0f});
+    V4 c = m4_mul_v4(ctx->proj3d, w);
+    if (c.w <= 1e-9f) return false;
+    float invw = 1.0f / c.w;
+    float ndcx = c.x * invw;
+    float ndcy = c.y * invw;
+    float ndcz = c.z * invw;
+    float gox = ctx->clip_l > 0 ? (float)ctx->clip_x : 0.0f;
+    float goy = ctx->clip_l > 0 ? (float)ctx->clip_y : 0.0f;
+    float gw = ctx->clip_l > 0 ? (float)ctx->clip_l : (float)ctx->fb_l;
+    float gh = ctx->clip_a > 0 ? (float)ctx->clip_a : (float)ctx->fb_a;
+    *sx = gox + (ndcx * 0.5f + 0.5f) * gw;
+    *sy = goy + (1.0f - (ndcy * 0.5f + 0.5f)) * gh;
+    *z = ndcz;
+    return true;
+}
+
+static void gizmo_px(NGNexusCtx* ctx, float x, float y, NGNexusCor c) {
+    if (x < ctx->clip_x || y < ctx->clip_y ||
+        x >= ctx->clip_x + ctx->clip_l || y >= ctx->clip_y + ctx->clip_a) return;
+    if (x < 0.0f || y < 0.0f || x >= (float)ctx->fb_l || y >= (float)ctx->fb_a) return;
+    ng_nexus_blend_px(ctx, (int)(x + 0.5f), (int)(y + 0.5f), c);
+}
+
+static void gizmo_linha(NGNexusCtx* ctx, float x1, float y1, float x2, float y2, NGNexusCor c) {
+    float dx = x2 - x1;
+    float dy = y2 - y1;
+    float dist = sqrtf(dx * dx + dy * dy);
+    if (dist < 0.0001f) { gizmo_px(ctx, x1, y1, c); return; }
+    int steps = (int)(dist + 0.999f);
+    for (int i = 0; i <= steps; i++) {
+        float t = (float)i / (float)steps;
+        gizmo_px(ctx, x1 + dx * t, y1 + dy * t, c);
+    }
+}
+
+static void gizmo_circ(NGNexusCtx* ctx, NGNexusVec3 piv, NGNexusVec3 axis, float raio,
+                       NGNexusCor c, int n) {
+    NGNexusVec3 ref = (fabsf(v3_dot(axis, v3(0, 1, 0))) > 0.9f) ? v3(1, 0, 0) : v3(0, 1, 0);
+    NGNexusVec3 u = v3_norm(v3_cross(axis, ref));
+    NGNexusVec3 v = v3_cross(axis, u);
+    float f1x = 0, f1y = 0, lastx = 0, lasty = 0;
+    bool tem = false;
+    for (int i = 0; i < n; i++) {
+        float ang = (float)i / (float)n * 2.0f * PI_F;
+        NGNexusVec3 p = v3(piv.x + (cosf(ang) * u.x + sinf(ang) * v.x) * raio,
+                          piv.y + (cosf(ang) * u.y + sinf(ang) * v.y) * raio,
+                          piv.z + (cosf(ang) * u.z + sinf(ang) * v.z) * raio);
+        float sx, sy, z;
+        if (!gizmo_project(ctx, p, &sx, &sy, &z)) break;
+        if (!tem) { f1x = sx; f1y = sy; tem = true; }
+        gizmo_linha(ctx, f1x, f1y, sx, sy, c);
+        lastx = sx; lasty = sy;
+    }
+    if (tem) gizmo_linha(ctx, lastx, lasty, f1x, f1y, c);
+}
+
+static void gizmo_cor_eixo(int eixo, NGNexusCor* c) {
+    if (eixo == 0)      { c->r = 255; c->g = 80;  c->b = 70;  c->a = 255; }
+    else if (eixo == 1) { c->r = 80;  c->g = 220; c->b = 120; c->a = 255; }
+    else                { c->r = 70;  c->g = 140; c->b = 255; c->a = 255; }
+}
+
+bool ng_nexus_gizmo3d(NGNexusGizmoModo modo, NGNexusVec3 piv, float tamanho, NGNexusCor cor) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    ng_nexus_init();
+    if (!ctx) return false;
+    ng_nexus_trava_lock(&ctx->trava);
+    ctx->gizmo_modo = modo;
+    ctx->gizmo_piv = piv;
+    ctx->gizmo_tamanho = tamanho;
+    ctx->gizmo_cor = cor;
+    if (modo == NG_GIZMO_NONE) { ng_nexus_trava_unlock(&ctx->trava); return true; }
+    NGNexusVec3 v[3];
+    NGNexusVec3* eixos[3];
+    NGNexusVec3 e0 = v3(1, 0, 0);
+    NGNexusVec3 e1 = v3(0, 1, 0);
+    NGNexusVec3 e2 = v3(0, 0, 1);
+    v[0] = e0; v[1] = e1; v[2] = e2;
+    eixos[0] = &v[0]; eixos[1] = &v[1]; eixos[2] = &v[2];
+    for (int ax = 0; ax < 3; ax++) {
+        NGNexusCor c;
+        gizmo_cor_eixo(ax, &c);
+        NGNexusVec3 tip = v3(piv.x + eixos[ax]->x * tamanho,
+                             piv.y + eixos[ax]->y * tamanho,
+                             piv.z + eixos[ax]->z * tamanho);
+        float sbx, sby, stb;
+        if (!gizmo_project(ctx, piv, &sbx, &sby, &stb)) continue;
+        float stx, sty;
+        if (!gizmo_project(ctx, tip, &stx, &sty, &stb)) continue;
+        if (modo == NG_GIZMO_MOVER) {
+            gizmo_linha(ctx, sbx, sby, stx, sty, c);
+            gizmo_px(ctx, stx, sty, c);
+        } else if (modo == NG_GIZMO_ROTACIONAR) {
+            gizmo_circ(ctx, piv, *eixos[ax], tamanho, c, 24);
+        } else { /* NG_GIZMO_ESCALAR */
+            gizmo_linha(ctx, sbx, sby, stx, sty, c);
+            gizmo_px(ctx, stx, sty, c);
+        }
+    }
+    ng_nexus_trava_unlock(&ctx->trava);
+    return true;
 }
 
 bool ng_nexus_desenhar3d_matriz(int malha, NGNexusMat4 modelo) {
@@ -797,6 +1391,15 @@ bool ng_nexus_desenhar3d_matriz(int malha, NGNexusMat4 modelo) {
     if (!ctx->zbuf || ctx->zbuf_l != ctx->fb_l || ctx->zbuf_a != ctx->fb_a)
         ng_nexus_3d_alocar_zbuf(ctx, ctx->fb_l, ctx->fb_a);
 
+    /* registra desenho para o render do mapa de sombra (shadow mapping) */
+    if (ctx->sombra3d) {
+        if (ctx->sombra_n_desenhos < NG_NEXUS_MAX_SOMBRA_DESENHOS) {
+            NGNexusDesenhoSombra* d = &ctx->sombra_desenhos[ctx->sombra_n_desenhos++];
+            d->malha = malha;
+            d->modelo = modelo;
+        }
+    }
+
     size_t ntris = m->n_verts / 3;
     for (size_t t = 0; t < ntris; t++) {
         const NGNexusVertice3D* tri = &m->verts[t * 3];
@@ -806,22 +1409,26 @@ bool ng_nexus_desenhar3d_matriz(int malha, NGNexusMat4 modelo) {
             V4 world = m4_mul_v4(modelo, (V4){tri[k].x, tri[k].y, tri[k].z, 1.0f});
             V4 view = m4_mul_v4(ctx->view3d, world);
             in[k].x = view.x; in[k].y = view.y; in[k].z = view.z;
+            in[k].wx = world.x; in[k].wy = world.y; in[k].wz = world.z;
             /* iluminacao em espaco de mundo */
-            float rgb[3];
-            shade(ctx, modelo, &tri[k], rgb);
+            float rgb[3], sun[3], ndl = 0.0f;
+            shade(ctx, modelo, &tri[k], rgb, sun, &ndl);
             in[k].r = rgb[0]; in[k].g = rgb[1]; in[k].b = rgb[2];
+            in[k].sr = sun[0]; in[k].sg = sun[1]; in[k].sb = sun[2];
+            in[k].ndl = ndl;
         }
 
         VV clipped[4];
         int nclip = clip_near(in, clipped, ctx->perto3d);
         if (nclip < 3) continue;
-        /* triangula em leque */
+        /* triangula em leque (indices preservados: falha de projecao descarta o triangulo) */
         TV tv[4];
-        int ntv = 0;
+        bool proj_ok = true;
         for (int k = 0; k < nclip; k++) {
-            if (project(ctx, clipped[k], &tv[ntv])) ntv++;
+            if (!project(ctx, clipped[k], &tv[k])) proj_ok = false;
         }
-        for (int k = 1; k + 1 < ntv; k++) raster_tri(ctx, tv[0], tv[k], tv[k + 1]);
+        if (!proj_ok) continue;
+        for (int k = 1; k + 1 < nclip; k++) raster_tri(ctx, tv[0], tv[k], tv[k + 1]);
     }
 
     ng_nexus_trava_unlock(&ctx->trava);

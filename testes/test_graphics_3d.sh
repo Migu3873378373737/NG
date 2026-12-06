@@ -7,7 +7,7 @@
 #   - gerador de engrenagens + pixels 3D no framebuffer;
 #   - backend "terminal" renderizando no terminal (ANSI/ASCII);
 #   - selecao/query de backend (UsarBackend/BackendDisponivel);
-#   - bibliotecas padrao @opengl / @vulkan carregam e reservam backends;
+#   - bibliotecas padrao @opengl / @vulkan carregam e usam seus renderizadores;
 #   - exemplo exemplos/graficos_3d_terminal.ng executa e gera quadros.
 #
 # Uso: bash testes/test_graphics_3d.sh [caminho-do-binario]
@@ -42,7 +42,6 @@ cat > "$TMP/t3d.ng" <<'EOF'
 Importar @graphics
 
 Print Graphics.BackendDisponivel("terminal")
-Print Graphics.BackendDisponivel("opengl")
 Print Graphics.BackendDisponivel("vulkan")
 
 NG_NEXUS_BACKEND = ""
@@ -130,25 +129,105 @@ Importar @opengl
 Importar @vulkan
 Print OpenGL.Disponivel()
 Print Vulkan.Disponivel()
-Print Graphics.BackendDisponivel("opengl")
-Print Graphics.BackendDisponivel("vulkan")
+Print Graphics.Renderizador()
 EOF
 OUT="$(NG_NEXUS_BACKEND=null "$BIN" "$TMP/libs.ng" 2>&1)" || falhou "@opengl/@vulkan falharam: $OUT"
-echo "$OUT" | grep -qx "false" || falhou "backends OpenGL/Vulkan deveriam reportar indisponivel sem modulo nativo: $OUT"
+if echo "$OUT" | grep -q "NG-"; then falhou "@opengl/@vulkan reportou erro (sem NG-109 esperado): $OUT"; fi
+echo "$OUT" | grep -qx "cpu" || falhou "renderizador inicial deveria ser cpu antes de Abrir: $OUT"
 
-# @opengl inicializa com fallback honesto para CPU
-cat > "$TMP/ogl.ng" <<'EOF'
+# @vulkan inicializa com o renderizador Vulkan (fallback honesto para CPU)
+cat > "$TMP/vklib.ng" <<'EOF'
+Importar @vulkan
+Print Vulkan.Inicializar(64, 32, "t")
+Print Graphics.Renderizador()
+M = Vulkan.Cubo(1.0, "branco")
+Vulkan.Limpar("#000000")
+Vulkan.Desenhar(M, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+Vulkan.Atualizar()
+Vulkan.Fechar()
+Print "VKLIB-OK"
+EOF
+OUT="$(NG_NEXUS_BACKEND=null "$BIN" "$TMP/vklib.ng" 2>&1)" || falhou "@vulkan Inicializar falhou: $OUT"
+echo "$OUT" | grep -q "VKLIB-OK" || falhou "@vulkan fluxo incompleto: $OUT"
+if echo "$OUT" | grep -q "NG-109"; then falhou "@vulkan: funcao nao encontrada: $OUT"; fi
+echo "$OUT" | grep -Eq "^(vulkan|opengl|cpu)$" || falhou "@vulkan: renderizador inesperado apos Inicializar: $OUT"
+
+# @opengl inicializa com o renderizador OpenGL (fallback honesto para CPU)
+cat > "$TMP/ogllib.ng" <<'EOF'
 Importar @opengl
 Print OpenGL.Inicializar(64, 32, "t")
+Print Graphics.Renderizador()
 M = OpenGL.Cubo(1.0, "branco")
 OpenGL.Limpar("#000000")
 OpenGL.Desenhar(M, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
 OpenGL.Atualizar()
 OpenGL.Fechar()
-Print "OGL-OK"
+Print "OGLLIB-OK"
 EOF
-OUT="$(NG_NEXUS_BACKEND=null "$BIN" "$TMP/ogl.ng" 2>&1)" || falhou "@opengl Inicializar falhou: $OUT"
-echo "$OUT" | grep -q "OGL-OK" || falhou "@opengl fluxo incompleto: $OUT"
+OUT="$(NG_NEXUS_BACKEND=null "$BIN" "$TMP/ogllib.ng" 2>&1)" || falhou "@opengl Inicializar falhou: $OUT"
+echo "$OUT" | grep -q "OGLLIB-OK" || falhou "@opengl fluxo incompleto: $OUT"
+if echo "$OUT" | grep -q "NG-109"; then falhou "@opengl: funcao nao encontrada: $OUT"; fi
+echo "$OUT" | grep -Eq "^(vulkan|opengl|cpu)$" || falhou "@opengl: renderizador inesperado apos Inicializar: $OUT"
+
+# ------------------------------------------------------------------
+echo "== testes de iluminacao avancada (Sun, Point, Spot simultaneos)"
+cat > "$TMP/lights.ng" <<'EOF'
+Importar @graphics
+Graphics.UsarBackend("null")
+Graphics.Configurar(64, 32, "Lights", "cpu")
+Graphics.Abrir()
+Graphics.Modo3D(true)
+Graphics.Projecao3D(60.0, 2.0, 0.1, 100.0)
+Graphics.Camera3D(0.0, 0.0, 5.0,  0.0, 0.0, 0.0,  0.0, 1.0, 0.0)
+Graphics.Luz3D(-0.4, -0.7, -1.0, "branco")
+Graphics.Ambiente3D("#303030")
+Graphics.LuzPonto3D(1.0, 1.0, 1.0, "amarelo", 1.5, 10.0)
+Graphics.LuzSpot3D(0.0, 3.0, 2.0,  0.0, -1.0, -0.5, "azul", 2.0, 15.0, 45.0)
+Print Graphics.LuzSol3D(-0.4, -1.0, -0.3, "#ffffff", 2.5)
+Cubo = Graphics.MalhaCubo(1.0, "branco")
+Graphics.Limpar3D("#0b0b16")
+Graphics.Desenhar3D(Cubo, 0.0, 0.0, 0.0,  0.0, 0.0, 0.0,  1.0)
+Print Graphics.Gizmo3D("mover", 0.0, 0.0, 0.0, 0.5, "#4488ff")
+Print Graphics.Gizmo3D("rotacionar", 0.0, 0.0, 0.0, 0.5, "#ff8000")
+Print Graphics.Gizmo3D("escalar", 0.0, 0.0, 0.0, 0.4, "#80ff80")
+Graphics.Atualizar()
+Graphics.LuzesLimpar3D()
+Graphics.LuzesLimpar3D()
+Graphics.Fechar()
+Print "LIGHTS-OK"
+EOF
+OUT="$(NG_NEXUS_BACKEND=null "$BIN" "$TMP/lights.ng" 2>&1)" || falhou "teste de luzes falhou: $OUT"
+echo "$OUT" | grep -q "LIGHTS-OK" || falhou "teste de luzes incompleto: $OUT"
+if echo "$OUT" | grep -q "NG-109"; then falhou "LuzSol3D/Gizmo3D nao encontradas no motor: $OUT"; fi
+[ "$(printf '%s\n' "$OUT" | grep -cx 'true')" -ge 4 ] || falhou "LuzSol3D/Gizmo3D nao retornaram true: $OUT"
+
+# ------------------------------------------------------------------
+echo "== renderizador Vulkan (GPU) com fallback honesto"
+cat > "$TMP/vulkan.ng" <<'EOF'
+Importar @graphics
+Graphics.UsarBackend("null")
+Print Graphics.Configurar(64, 32, "VK", "vulkan")
+Print Graphics.Abrir()
+Print Graphics.Renderizador()
+Print Graphics.GPU()
+Graphics.Modo3D(true)
+Graphics.Projecao3D(60.0, 2.0, 0.1, 100.0)
+Graphics.Camera3D(0.0, 0.0, 5.0,  0.0, 0.0, 0.0,  0.0, 1.0, 0.0)
+Graphics.LuzSol3D(-0.4, -1.0, -0.3, "#ffffff", 2.5)
+Cubo = Graphics.MalhaCubo(1.0, "vermelho")
+Graphics.Limpar3D("#101018")
+Graphics.Desenhar3D(Cubo, 0.0, 0.0, 0.0,  0.0, 0.0, 0.0,  1.0)
+Graphics.Atualizar()
+Graphics.Fechar()
+Print "VULKAN-OK"
+EOF
+OUT="$(NG_NEXUS_BACKEND=null "$BIN" "$TMP/vulkan.ng" 2>&1)" || falhou "teste vulkan falhou: $OUT"
+echo "$OUT" | grep -q "VULKAN-OK" || falhou "teste vulkan incompleto: $OUT"
+if echo "$OUT" | grep -q "NG-109"; then falhou "renderizador vulkan nao encontrado no motor: $OUT"; fi
+echo "$OUT" | grep -Eq "^(vulkan|opengl|cpu)$" || falhou "renderizador inesperado apos pedir vulkan: $OUT"
+if echo "$OUT" | grep -qx "vulkan"; then
+    echo "$OUT" | grep -q "^Vulkan: " || falhou "renderizador vulkan sem info do dispositivo: $OUT"
+fi
 
 # ------------------------------------------------------------------
 echo "== exemplo graficos_3d_terminal.ng (engrenagens no terminal)"

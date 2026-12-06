@@ -116,8 +116,6 @@ static inline void ng_jit_sync_cache(void* ptr, size_t sz) {
     /* Sincroniza o cache de instrucoes para ARM64/AArch64.
      * __builtin___clear_cache() garante que o processador veja o codigo
      * recem-gerado em vez de instrucoes cacheadas obsoletas. */
-    const size_t page = 4096;
-    size_t aligned = ng_jit_page_align((uintptr_t)ptr + sz) - ng_jit_page_align((uintptr_t)ptr);
     /* Limpa cache de instrucoes na regiao [ptr, ptr+sz] */
     (void)__builtin___clear_cache((char*)ptr, (char*)ptr + sz);
 }

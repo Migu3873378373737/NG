@@ -1,5 +1,0 @@
-A = 5
-B = A * 2 + 1
-Print A
-Print B
-Print "fim"

@@ -4,7 +4,7 @@
  * Camada fina e segura entre a linguagem NG e o Nexus Core:
  *   - valida tipos/faixas de todos os argumentos antes de chamar o motor;
  *   - usa a tabela nativa "Graphics" registrada no sistema de modulos atual;
- *   - erros usam o formato oficial de diagnostico da NG (NG-601).
+ *   - erros usam o formato oficial de diagnostico da NG (NG-701, erro fatal).
  *
  * Uso:
  *   Importar @graphics
@@ -39,8 +39,8 @@
 
 static void falha(NGInterpreter* interp, const char* fn, const char* desc, const char* sug) {
     char titulo[128];
-    snprintf(titulo, sizeof(titulo), "NG-Graphics: %s", fn ? fn : "erro");
-    ng_error_print(NG_ERR_GRAFICOS, titulo, ARQ(interp), 0, 0,
+    snprintf(titulo, sizeof(titulo), "Erro Fatal (NG-Graphics): %s", fn ? fn : "erro");
+    ng_error_print(NG_ERR_FATAL, titulo, ARQ(interp), 0, 0,
                    desc ? desc : "Falha no subsistema grafico.",
                    sug ? sug : "Consulte a documentacao em NG-GRAPHICS.md.");
 }
@@ -174,17 +174,18 @@ static NGValue g_configurar(NGInterpreter* interp, NGValue* args, size_t argc) {
             const char* r = args[3].as.string;
             if (r && (strcmp(r, "auto") == 0)) cfg.renderizador = NG_NEXUS_RENDER_AUTO;
             else if (r && (strcmp(r, "cpu") == 0)) cfg.renderizador = NG_NEXUS_RENDER_CPU;
-            else if (r && (strcmp(r, "gpu") == 0)) cfg.renderizador = NG_NEXUS_RENDER_GPU;
+            else if (r && (strcmp(r, "vulkan") == 0)) cfg.renderizador = NG_NEXUS_RENDER_VULKAN;
+            else if (r && (strcmp(r, "opengl") == 0)) cfg.renderizador = NG_NEXUS_RENDER_OPENGL;
             else {
                 falha(interp, "Configurar",
-                      "Renderizador deve ser \"auto\", \"cpu\" ou \"gpu\".",
-                      "Sem aceleracao compilada, \"gpu\" usa o renderizador CPU.");
+                      "Renderizador deve ser \"auto\", \"cpu\", \"vulkan\" ou \"opengl\".",
+                      "Sem GPU compativel, o pedido cai para o outro renderer ou CPU.");
                 return ng_val_null();
             }
         } else if (args[3].type == NG_VAL_NUMBER) {
             int r = (int)args[3].as.number;
-            if (r < 0 || r > 2) {
-                falha(interp, "Configurar", "Renderizador numerico invalido (0=auto, 1=cpu, 2=gpu).", NULL);
+            if (r < 0 || r > 3) {
+                falha(interp, "Configurar", "Renderizador numerico invalido (0=auto, 1=cpu, 2=vulkan, 3=opengl).", NULL);
                 return ng_val_null();
             }
             cfg.renderizador = (NGNexusRenderizador)r;
@@ -694,7 +695,7 @@ static NGValue g_tecla_codigo(NGInterpreter* interp, NGValue* args, size_t argc)
     int c = ng_nexus_tecla_codigo(nome);
     if (c == 0) {
         falha(interp, "TeclaCodigo", "Nome de tecla desconhecido.",
-              "Nomes: esq, dir, cima, baixo, espaco, enter, esc, tab, shift, ctrl, alt.");
+              "Nomes: esq, dir, cima, baixo, pgup, pgdn, home, end, espaco, enter, esc, tab, shift, ctrl, alt.");
         return ng_val_number(0);
     }
     return ng_val_number(c);
@@ -710,12 +711,22 @@ static NGValue g_mouse(NGInterpreter* interp, NGValue* args, size_t argc) {
     ng_table_set(t, "x", ng_val_number(x));
     ng_table_set(t, "y", ng_val_number(y));
     ng_table_set(t, "botao", ng_val_bool(esq));
+    ng_table_set(t, "botao_esq", ng_val_bool(esq));
+    int xm = 0, ym = 0;
+    bool meio = false;
+    ng_nexus_mouse_meio(&xm, &ym, &meio);
+    ng_table_set(t, "botao_meio", ng_val_bool(meio));
     return ng_val_table(t);
 }
 
 /* ------------------------------------------------------------------ */
 /* Tempo / FPS / camera                                                */
 /* ------------------------------------------------------------------ */
+
+static NGValue g_roda(NGInterpreter* interp, NGValue* args, size_t argc) {
+    (void)interp; (void)args; (void)argc;
+    return ng_val_number((double)ng_nexus_roda_consumir());
+}
 
 static NGValue g_fps(NGInterpreter* interp, NGValue* args, size_t argc) {
     (void)interp; (void)args; (void)argc;
@@ -768,6 +779,16 @@ static NGValue g_camera_resetar(NGInterpreter* interp, NGValue* args, size_t arg
     return ng_val_bool(ng_nexus_camera_resetar());
 }
 
+static NGValue g_estado_salvar(NGInterpreter* interp, NGValue* args, size_t argc) {
+    (void)interp; (void)args; (void)argc;
+    return ng_val_bool(ng_nexus_estado_salvar());
+}
+
+static NGValue g_estado_restaurar(NGInterpreter* interp, NGValue* args, size_t argc) {
+    (void)interp; (void)args; (void)argc;
+    return ng_val_bool(ng_nexus_estado_restaurar());
+}
+
 static NGValue g_viewport(NGInterpreter* interp, NGValue* args, size_t argc) {
     int x, y, l, a;
     if (!p_int(interp, args, argc, 0, "Viewport", &x)) return ng_val_null();
@@ -790,7 +811,7 @@ static NGValue g_viewport_resetar(NGInterpreter* interp, NGValue* args, size_t a
 /* Base 3D (motor suporta 2D + 3D no mesmo framebuffer)                */
 /* ------------------------------------------------------------------ */
 
-/* --- selecao de backend / renderizador (biblioteca padrao OpenGL/Vulkan) --- */
+/* --- selecao de backend / renderizador (biblioteca padrao Vulkan) --- */
 static NGValue g_usar_backend(NGInterpreter* interp, NGValue* args, size_t argc) {
     const char* nome = NULL;
     if (argc >= 1) {
@@ -855,12 +876,8 @@ static NGValue g_projecao3d(NGInterpreter* interp, NGValue* args, size_t argc) {
     if (argc >= 2 && !p_num(interp, args, argc, 1, "Projecao3D", &aspecto)) return ng_val_null();
     if (argc >= 3 && !p_num(interp, args, argc, 2, "Projecao3D", &perto)) return ng_val_null();
     if (argc >= 4 && !p_num(interp, args, argc, 3, "Projecao3D", &longe)) return ng_val_null();
-    /* aspecto <=0: usa proporcao atual do framebuffer */
-    if (aspecto <= 0.0) {
-        int l = 0, a = 0;
-        if (ng_nexus_dimensoes(&l, &a) && a > 0) aspecto = (double)l / (double)a;
-        else aspecto = 1.0;
-    }
+    /* aspecto <= 0: o nucleo marca a projecao como automatica e passa a
+       acompanhar redimensionamentos da superficie. */
     if (!ng_nexus_projecao3d((float)fov, (float)aspecto, (float)perto, (float)longe)) {
         falha(interp, "Projecao3D", "Parametros invalidos (fov 1..179, perto>0, longe>perto).", NULL);
         return ng_val_bool(false);
@@ -891,16 +908,99 @@ static NGValue g_luz3d(NGInterpreter* interp, NGValue* args, size_t argc) {
     return ng_val_bool(ng_nexus_luz3d(dir, cor));
 }
 
+/* Luz solar (Directional Light / WorldEnvironment): direcao + cor + intensidade. */
+static NGValue g_luz_sol3d(NGInterpreter* interp, NGValue* args, size_t argc) {
+    double dx, dy, dz;
+    NGNexusCor cor = {255, 255, 255, 255};
+    double intensidade = 1.0;
+    if (!p_num(interp, args, argc, 0, "LuzSol3D", &dx)) return ng_val_null();
+    if (!p_num(interp, args, argc, 1, "LuzSol3D", &dy)) return ng_val_null();
+    if (!p_num(interp, args, argc, 2, "LuzSol3D", &dz)) return ng_val_null();
+    if (argc >= 4 && !p_cor(interp, args, argc, 3, "LuzSol3D", &cor)) return ng_val_null();
+    if (argc >= 5 && !p_num(interp, args, argc, 4, "LuzSol3D", &intensidade)) return ng_val_null();
+    NGNexusVec3 dir = {(float)dx, (float)dy, (float)dz};
+    return ng_val_bool(ng_nexus_luz_sol3d(dir, cor, (float)intensidade));
+}
+
 static NGValue g_ambiente3d(NGInterpreter* interp, NGValue* args, size_t argc) {
     NGNexusCor cor;
+    double intensidade = 1.0;
     if (!p_cor(interp, args, argc, 0, "Ambiente3D", &cor)) return ng_val_null();
-    return ng_val_bool(ng_nexus_ambiente3d(cor));
+    if (argc >= 2 && !p_num(interp, args, argc, 1, "Ambiente3D", &intensidade)) return ng_val_null();
+    return ng_val_bool(ng_nexus_ambiente3d_intensidade(cor, (float)intensidade));
 }
 
 static NGValue g_culling3d(NGInterpreter* interp, NGValue* args, size_t argc) {
     bool ativo = true;
     if (argc >= 1 && !p_bool(interp, args, argc, 0, "Culling3D", true, &ativo)) return ng_val_null();
     return ng_val_bool(ng_nexus_culling3d(ativo));
+}
+
+static NGValue g_sombra3d(NGInterpreter* interp, NGValue* args, size_t argc) {
+    bool ativo = true;
+    int resolucao = 256;
+    if (argc >= 1 && !p_bool(interp, args, argc, 0, "Sombra3D", true, &ativo)) return ng_val_null();
+    if (argc >= 2 && !p_int(interp, args, argc, 1, "Sombra3D", &resolucao)) return ng_val_null();
+    if (!ng_nexus_sombra3d(ativo)) return ng_val_bool(false);
+    return ng_val_bool(ng_nexus_sombra3d_qualidade(resolucao));
+}
+
+/* Gizmo de transformacao 3D: "mover" | "rotacionar" | "escalar" | "none". */
+static NGValue g_gizmo3d(NGInterpreter* interp, NGValue* args, size_t argc) {
+    const char* modo = NULL;
+    if (argc >= 1 && !p_str(interp, args, argc, 0, "Gizmo3D", &modo)) return ng_val_null();
+    NGNexusGizmoModo m = NG_GIZMO_NONE;
+    if (modo) {
+        if (strcmp(modo, "mover") == 0) m = NG_GIZMO_MOVER;
+        else if (strcmp(modo, "rotacionar") == 0) m = NG_GIZMO_ROTACIONAR;
+        else if (strcmp(modo, "escalar") == 0) m = NG_GIZMO_ESCALAR;
+    }
+    double px = 0, py = 0, pz = 0, tamanho = 1.5;
+    NGNexusCor cor = {68, 136, 255, 255};
+    if (argc >= 2 && !p_num(interp, args, argc, 1, "Gizmo3D", &px)) return ng_val_null();
+    if (argc >= 3 && !p_num(interp, args, argc, 2, "Gizmo3D", &py)) return ng_val_null();
+    if (argc >= 4 && !p_num(interp, args, argc, 3, "Gizmo3D", &pz)) return ng_val_null();
+    if (argc >= 5 && !p_num(interp, args, argc, 4, "Gizmo3D", &tamanho)) return ng_val_null();
+    if (argc >= 6 && !p_cor(interp, args, argc, 5, "Gizmo3D", &cor)) return ng_val_null();
+    return ng_val_bool(ng_nexus_gizmo3d(m, (NGNexusVec3){(float)px, (float)py, (float)pz},
+                                        (float)tamanho, cor));
+}
+
+static NGValue g_luz_ponto3d(NGInterpreter* interp, NGValue* args, size_t argc) {
+    double x, y, z, intensidade = 1.0, alcance = 8.0;
+    NGNexusCor cor = {255, 255, 255, 255};
+    if (!p_num(interp, args, argc, 0, "LuzPonto3D", &x)) return ng_val_null();
+    if (!p_num(interp, args, argc, 1, "LuzPonto3D", &y)) return ng_val_null();
+    if (!p_num(interp, args, argc, 2, "LuzPonto3D", &z)) return ng_val_null();
+    if (argc >= 4 && !p_cor(interp, args, argc, 3, "LuzPonto3D", &cor)) return ng_val_null();
+    if (argc >= 5 && !p_num(interp, args, argc, 4, "LuzPonto3D", &intensidade)) return ng_val_null();
+    if (argc >= 6 && !p_num(interp, args, argc, 5, "LuzPonto3D", &alcance)) return ng_val_null();
+    NGNexusVec3 pos = {(float)x, (float)y, (float)z};
+    return ng_val_bool(ng_nexus_luz_ponto3d(pos, cor, (float)intensidade, (float)alcance));
+}
+
+static NGValue g_luz_spot3d(NGInterpreter* interp, NGValue* args, size_t argc) {
+    double x, y, z, dx, dy, dz, intensidade = 1.0, alcance = 8.0, abertura = 45.0;
+    NGNexusCor cor = {255, 255, 255, 255};
+    if (!p_num(interp, args, argc, 0, "LuzSpot3D", &x)) return ng_val_null();
+    if (!p_num(interp, args, argc, 1, "LuzSpot3D", &y)) return ng_val_null();
+    if (!p_num(interp, args, argc, 2, "LuzSpot3D", &z)) return ng_val_null();
+    if (!p_num(interp, args, argc, 3, "LuzSpot3D", &dx)) return ng_val_null();
+    if (!p_num(interp, args, argc, 4, "LuzSpot3D", &dy)) return ng_val_null();
+    if (!p_num(interp, args, argc, 5, "LuzSpot3D", &dz)) return ng_val_null();
+    if (argc >= 7 && !p_cor(interp, args, argc, 6, "LuzSpot3D", &cor)) return ng_val_null();
+    if (argc >= 8 && !p_num(interp, args, argc, 7, "LuzSpot3D", &intensidade)) return ng_val_null();
+    if (argc >= 9 && !p_num(interp, args, argc, 8, "LuzSpot3D", &alcance)) return ng_val_null();
+    if (argc >= 10 && !p_num(interp, args, argc, 9, "LuzSpot3D", &abertura)) return ng_val_null();
+    NGNexusVec3 pos = {(float)x, (float)y, (float)z};
+    NGNexusVec3 dir = {(float)dx, (float)dy, (float)dz};
+    return ng_val_bool(ng_nexus_luz_spot3d(pos, dir, cor, (float)intensidade,
+                                           (float)alcance, (float)abertura));
+}
+
+static NGValue g_luzes_limpar3d(NGInterpreter* interp, NGValue* args, size_t argc) {
+    (void)interp; (void)args; (void)argc;
+    return ng_val_bool(ng_nexus_luzes_limpar3d());
 }
 
 static NGValue g_limpar3d(NGInterpreter* interp, NGValue* args, size_t argc) {
@@ -1159,6 +1259,7 @@ static void load_graphics(NGInterpreter* interp) {
     ng_table_set(t, "TeclaPressionada", ng_val_native_func("TeclaPressionada", g_tecla_pressionada));
     ng_table_set(t, "TeclaCodigo", ng_val_native_func("TeclaCodigo", g_tecla_codigo));
     ng_table_set(t, "Mouse", ng_val_native_func("Mouse", g_mouse));
+    ng_table_set(t, "Roda", ng_val_native_func("Roda", g_roda));
 
     /* Tempo, FPS e camera */
     ng_table_set(t, "FPS", ng_val_native_func("FPS", g_fps));
@@ -1169,10 +1270,12 @@ static void load_graphics(NGInterpreter* interp) {
     ng_table_set(t, "MaxQuadros", ng_val_native_func("MaxQuadros", g_max_quadros));
     ng_table_set(t, "Camera", ng_val_native_func("Camera", g_camera));
     ng_table_set(t, "CameraResetar", ng_val_native_func("CameraResetar", g_camera_resetar));
+    ng_table_set(t, "EstadoSalvar", ng_val_native_func("EstadoSalvar", g_estado_salvar));
+    ng_table_set(t, "EstadoRestaurar", ng_val_native_func("EstadoRestaurar", g_estado_restaurar));
     ng_table_set(t, "Viewport", ng_val_native_func("Viewport", g_viewport));
     ng_table_set(t, "ViewportResetar", ng_val_native_func("ViewportResetar", g_viewport_resetar));
 
-    /* Selecao de backend (biblioteca padrao OpenGL/Vulkan/terminal...) */
+    /* Selecao de backend (biblioteca padrao Vulkan/terminal...) */
     ng_table_set(t, "UsarBackend", ng_val_native_func("UsarBackend", g_usar_backend));
     ng_table_set(t, "BackendDisponivel", ng_val_native_func("BackendDisponivel", g_backend_disponivel));
 
@@ -1185,8 +1288,14 @@ static void load_graphics(NGInterpreter* interp) {
     ng_table_set(t, "Projecao3D", ng_val_native_func("Projecao3D", g_projecao3d));
     ng_table_set(t, "ProjecaoOrto3D", ng_val_native_func("ProjecaoOrto3D", g_projecao_orto3d));
     ng_table_set(t, "Luz3D", ng_val_native_func("Luz3D", g_luz3d));
+    ng_table_set(t, "LuzSol3D", ng_val_native_func("LuzSol3D", g_luz_sol3d));
     ng_table_set(t, "Ambiente3D", ng_val_native_func("Ambiente3D", g_ambiente3d));
     ng_table_set(t, "Culling3D", ng_val_native_func("Culling3D", g_culling3d));
+    ng_table_set(t, "Sombra3D", ng_val_native_func("Sombra3D", g_sombra3d));
+    ng_table_set(t, "LuzPonto3D", ng_val_native_func("LuzPonto3D", g_luz_ponto3d));
+    ng_table_set(t, "LuzSpot3D", ng_val_native_func("LuzSpot3D", g_luz_spot3d));
+    ng_table_set(t, "LuzesLimpar3D", ng_val_native_func("LuzesLimpar3D", g_luzes_limpar3d));
+    ng_table_set(t, "Gizmo3D", ng_val_native_func("Gizmo3D", g_gizmo3d));
     ng_table_set(t, "Limpar3D", ng_val_native_func("Limpar3D", g_limpar3d));
     ng_table_set(t, "LimparProfundidade", ng_val_native_func("LimparProfundidade", g_limpar_profundidade));
     ng_table_set(t, "MalhaCriar", ng_val_native_func("MalhaCriar", g_malha_criar));

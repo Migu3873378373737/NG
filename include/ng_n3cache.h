@@ -5,7 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define NG_VERSION "4.0"
+#define NG_VERSION "4.1"
 
 /* Cache N3: chave compacta (hash truncado), limite simples de entradas e
    formato binario com magic + versao + hash de origem + AST serializada. */

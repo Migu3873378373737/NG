@@ -3,41 +3,50 @@
 > 📘 **Documentação completa da linguagem**: [`DOCUMENTACAO.md`](DOCUMENTACAO.md)
 >
 > 🎨 **Motor gráfico (Nexus Core)**: [`NG-GRAPHICS.md`](NG-GRAPHICS.md)
+>
+> 🎬 **Editor 3D da NG**: [`EDITOR.md`](EDITOR.md) · [atalhos](ATALHOS_EDITOR.md)
 
 <p align="center">
   <img src="docs/assets/nexus-core.png" alt="Nexus Core — motor gráfico da NG" width="260">
 </p>
 
-Linguagem de programação independente, com identidade sintática própria, interpretador nativo, AST modular e CLI construído em **C puro (padrão ISO C11)**. A versão atual é a **NG 4.0**, que consolida o motor gráfico **Nexus Core** e adiciona uma **VM de bytecode** como caminho de execução padrão.
+Linguagem de programação independente, com identidade sintática própria, interpretador nativo, AST modular e CLI construído em **C puro (padrão ISO C11)**. A versão atual é a **NG 4.1**, que amplia a **VM de bytecode**, consolida o motor gráfico **Nexus Core** e adiciona o **Editor 3D** escrito na própria linguagem.
 
 ---
 
-## Novidades da versão 4.0
+## Novidades da versão 4.1
 
-A versão 4.0 reúne o trabalho mais recente do projeto. Resumo do que mudou:
+A versão 4.1 reúne o trabalho mais recente do projeto. Resumo do que mudou:
 
-- **VM de bytecode ligada por padrão.** O programa é compilado da AST para um
-  chunk de instruções uma única vez e executado por uma VM stack-based com
-  inline cache de variáveis. O interpretador de AST continua intacto e é o
-  **fallback seguro** para qualquer construção fora do subconjunto suportado.
-  Para forçar a AST: `NG_USE_BYTECODE=0`.
+- **Bytecode com cobertura ampliada.** Novos opcodes para `Importar`, arrays,
+  índices, acesso/campos de tabela, chamadas de método, `Loop`, incremento e
+  soma de variáveis. Mais programas executam direto na VM, com a AST ainda como
+  **fallback seguro**. Para forçar a AST: `NG_USE_BYTECODE=0`.
 - **JIT desligado por padrão.** O JIT nativo (mmap RWX) permanece disponível,
   mas não é ativado automaticamente; use `NG_JIT_FORCE=1` para ligá-lo.
 - **Strings com refcount e inline caches de variáveis.** Redução de alocações e
   de buscas em escopo. O benchmark completo caiu de ~5,35 s para a faixa de
   ~3,05–3,10 s neste ambiente, sem alterar a semântica.
-- **Motor gráfico Nexus Core consolidado.** São **75 funções nativas**
+- **Editor 3D completo em NG** (`editor.ng`): viewport, outliner, inspector,
+  gizmo, modo de edição de malha (extrusão, chanfro, loop cut, bridge),
+  modificadores, luzes, sombras, física, animação e `cena.json`.
+- **Motor gráfico Nexus Core 4.1.** Agora são **84 funções nativas**
   `Graphics.*`: janela, ciclo de frame, primitivas 2D, cores, texto, texturas,
-  imagens (PPM/BMP/TGA/PNG), eventos/input, FPS/tempo, câmera e viewport.
+  imagens (PPM/BMP/TGA/PNG), eventos/input, FPS/tempo, câmera, viewport e 3D.
+- **Recursos 3D voltados ao editor:** `LuzSol3D`, `Ambiente3D` com intensidade,
+  `Sombra3D` com resolução, `Gizmo3D`, `LuzPonto3D`, `LuzSpot3D`,
+  `LuzesLimpar3D`, `EstadoSalvar`/`EstadoRestaurar`, `Roda` e botão do meio.
 - **Canvas 3D por software.** Rasterizador de triângulos com z-buffer, câmera
   look-at, projeção perspectiva/ortográfica, luz Lambert e malhas prontas
   (cubo, esfera, cilindro, plano, engrenagem), coexistindo com o 2D.
-- **GPU opcional (OpenGL ES 2.0 via EGL).** Caminho offscreen com
-  render-to-texture e fallback honesto para CPU quando EGL/GLES não existem.
+- **GPU Vulkan/OpenGL ES.** Seleção explícita por backend
+  (`"vulkan"`, `"opengl"`, `"auto"`, `"cpu"`), caminhos offscreen com
+  render-to-texture e fallback honesto para CPU.
 - **Backends de saída:** `null` (headless), `x11`, `win32` e `terminal`
   (ANSI/ASCII), com seleção automática e fallback.
-- **Novo código de erro oficial** `NG-601` (`NG_ERR_GRAFICOS`).
-- **Versão unificada em 4.0** em CLI, REPL, `@info`, headers e documentação.
+- **Erro oficial** `NG-701` (`NG_ERR_FATAL`, erro fatal) unifica as falhas do
+  subsistema gráfico.
+- **Versão unificada em 4.1** em CLI, REPL, `@info`, headers e documentação.
 
 ---
 
@@ -46,6 +55,10 @@ A versão 4.0 reúne o trabalho mais recente do projeto. Resumo do que mudou:
 ```
 oi/
 ├── Makefile                # Build automatizado para Linux/Android/Windows
+├── editor.ng               # Editor de cenas 3D escrito em NG
+├── editor_com_grade.ng     # Variante do editor com grade comentada
+├── EDITOR.md               # Documentação do editor 3D
+├── ATALHOS_EDITOR.md       # Referência rápida de atalhos
 ├── include/                # Cabeçalhos da arquitetura C11
 │   ├── ng.h
 │   ├── ng_lexer.h          # Análise léxica e tokens próprios
@@ -68,7 +81,7 @@ oi/
 │   ├── runtime.c
 │   ├── interpreter.c
 │   ├── ng_bytecode.c       # Compilador AST→bytecode + VM
-│   ├── ng_graphics_module.c# Módulo nativo @graphics (75 funções)
+│   ├── ng_graphics_module.c# Módulo nativo @graphics (84 funções)
 │   ├── nexus/              # Nexus Core: render 2D/3D, GPU, imagem, backends
 │   ├── repl.c
 │   ├── ng_process.c
@@ -163,7 +176,7 @@ cp bin/ng "$PREFIX/tmp/ng" && chmod +x "$PREFIX/tmp/ng"
 - Erros de léxico, sintaxe ou execução são exibidos sem encerrar o REPL.
 
 ```text
-NG v4.0
+NG v4.1
 REPL interativo. Digite 'sair' ou Ctrl+D para encerrar.
 > Nome = "Miguel"
 > Funcao Saudacao(N) [
@@ -347,7 +360,7 @@ disponível ao programador através do módulo nativo **`Importar @graphics`** (
 
 ### O que foi implementado
 
-- **API NG com 75 funções nativas** (`Graphics.*`): janela/configuração, ciclo de
+- **API NG com 84 funções nativas** (`Graphics.*`): janela/configuração, ciclo de
   frames, primitivas (pixel, linha, retângulo, círculo, triângulo, texto), cores,
   texturas/sprites, imagens, eventos/input, FPS/tempo, câmera/viewport e 3D.
 - **Renderizador 2D por CPU** (software renderer, blend src-over), fonte bitmap
@@ -356,12 +369,15 @@ disponível ao programador através do módulo nativo **`Importar @graphics`** (
   próprio). JPEG não é lido pelo motor — converta para PNG antes de carregar.
 - **3D por software**: z-buffer, câmera look-at, projeção perspectiva/ortográfica,
   luz Lambert, culling e malhas prontas (cubo, esfera, cilindro, plano, engrenagem).
-- **GPU opcional**: OpenGL ES 2.0 via EGL offscreen (`dlopen`), render-to-texture
-  + readback, com fallback automático para CPU.
+- **Iluminação e edição 3D**: sol direcional com intensidade, ambiente com
+  intensidade, até 16 luzes locais (ponto/spot), mapas de sombra com resolução
+  configurável, gizmo de transformação e push/pop de estado de quadro.
+- **GPU Vulkan/OpenGL ES**: loader/EGL via `dlopen`, render-to-texture +
+  readback, com fallback automático para CPU.
 - **Backends**: `null` (headless, sempre presente), `x11` (Linux/Termux), `win32`
   (Windows x64) e `terminal` (ANSI/ASCII); seleção automática, override por
   `NG_NEXUS_BACKEND` e fallback headless.
-- **Erro oficial** novo: `NG-601` (`NG_ERR_GRAFICOS`).
+- **Erro oficial** novo: `NG-701` (`NG_ERR_FATAL`, erro fatal).
 
 ### Exemplo
 
@@ -402,6 +418,30 @@ Graphics.Atualizar()
 Graphics.SalvarFrame("nexus-frame.png")
 Graphics.Fechar()
 ```
+
+### Editor 3D (`editor.ng`)
+
+O editor de cenas 3D é um programa NG que usa a API `Graphics.*` e serve como
+demonstração completa do Nexus Core 4.1.
+
+```bash
+./bin/ng executar editor.ng
+```
+
+Recursos principais:
+
+- viewport 3D com câmera orbital, grade e chão;
+- outliner, inspector e toolbar responsivos;
+- criação de cubo, esfera, cilindro, plano, retângulo e luzes (ponto/sol/spot);
+- transformações G/R/S, gizmo de eixos e alças de arrasto;
+- modo de edição de malha com vértice/aresta/face, extrusão, chanfro,
+  loop cut e bridge de loops;
+- modificadores (espelho X/Y/Z, array em X, reset);
+- iluminação global, sombras, física simples e animação por keyframes;
+- salvamento/carregamento em `cena.json` e desfazer/refazer.
+
+Documentação completa: **[EDITOR.md](EDITOR.md)** · atalhos:
+**[ATALHOS_EDITOR.md](ATALHOS_EDITOR.md)**.
 
 ### Comandos / testes
 

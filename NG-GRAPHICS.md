@@ -4,7 +4,7 @@
 >
 > Integração via Via 3 do Dynamic V — subsistema especializado, sem substituir Core 0 / Core 1.
 >
-> **Versão:** NG **4.0** · Nexus Core **4.0** (`NG_NEXUS_VERSAO`).
+> **Versão:** NG **4.1** · Nexus Core **4.1** (`NG_NEXUS_VERSAO`).
 
 <p align="center">
   <img src="docs/assets/nexus-core.png" alt="Nexus Core — By grupo kaliax. Linguagem de Programação NG, motor gráfico." width="260">
@@ -19,10 +19,10 @@
 | Item | Estado |
 |---|---|
 | Arquitetura | Integrada (Via 3) |
-| API NG | **75 funções nativas** `Graphics.*` (2D + 3D + GPU + imagem) |
+| API NG | **84 funções nativas** `Graphics.*` (2D + 3D + GPU + imagem) |
 | Renderização 2D | **Implementada** (software renderer, blend src-over) |
 | Renderização 3D | **Implementada** (software rasterizer, z-buffer, Lambert) |
-| GPU | **Opcional**: OpenGL ES 2.0 via EGL offscreen; fallback CPU |
+| GPU | **Vulkan/OpenGL ES** offscreen (loader/EGL via dlopen); fallback CPU |
 | Imagens | Leitura/escrita PPM, BMP, TGA e PNG (JPEG não é lido; converta) |
 | Backends | `null`, `x11`, `win32`, `terminal` + fallback headless |
 | Testes | `make test-graphics`, `make test-graphics-3d`, `make test-cobrinha` |
@@ -95,13 +95,14 @@ no framebuffer da própria thread (Core 0).
 | `src/nexus/ng_nexus_window_win32.c` | Backend Win32/GDI (`_WIN32`) |
 | `src/nexus/ng_nexus_font_data.c` | Fonte bitmap gerada (`tools/gerar_fonte.py` → ImageMagick) |
 | `src/nexus/ng_nexus_3d.c` | Rasterizador 3D por software: matrizes, câmera, z-buffer, malhas |
-| `src/nexus/ng_nexus_gpu_gles.c` | GPU opcional: EGL/OpenGL ES 2.0 offscreen (`dlopen`) + fallback |
+| `src/nexus/ng_nexus_gpu_vulkan.c` | GPU Vulkan: loader via `dlopen` offscreen + fallback CPU |
+| `src/nexus/ng_nexus_gpu_gles.c` | GPU OpenGL ES: EGL/GLES2 offscreen (`dlopen`) + fallback CPU |
 | `src/nexus/ng_nexus_window_term.c` | Backend `terminal` (ANSI/ASCII, teclado raw) |
 | `src/ng_graphics_module.c` | API NG: **75** nativas `Graphics.*` |
 | `include/ng_graphics.h` | Declaração `ng_graphics_module_register` |
 | `src/ng_native_module.c` | Registro `ng_native_module_register("graphics", …)` |
 | `src/ng_dynamicv.c` | Linha de status Via 3 |
-| `include/ng_error.h` | Novo código de erro `NG-601` (NG-Graphics) |
+| `include/ng_error.h` | Novo código de erro `NG-701` (erro fatal) |
 | `Makefile` / `Makefile.cross` / `Makefile.windows` | Fontes e flags X11 |
 
 ### 3.2 Ciclo de vida
@@ -136,10 +137,17 @@ ng_nexus_shutdown()  -> idempotente, via atexit
 ### 3.4 Backend e fallback
 
 - `NG_NEXUS_BACKEND` sobrescreve a seleção (`null`, `x11`, `win32`, `terminal`).
+- `NG_NEXUS_RENDERIZADOR` (`auto|cpu|vulkan|opengl`) tem precedência sobre o
+  renderer passado em `Configurar`.
 - Auto: backend de janela disponível primeiro, senão headless `null`.
-- Pedido de renderer `gpu` → tenta OpenGL ES 2.0 via EGL; se indisponível,
-  cai para CPU com aviso em `Status()`/`Erro()` (não se alega GPU inexistente).
+- Pedido de renderer `vulkan`/`opengl` (ou `auto` = Vulkan → OpenGL) → tenta
+  o renderer GPU pedido (com fallback para o outro GPU e então CPU, com aviso
+  em `Status()`/`Erro()`; não se alega GPU inexistente).
 - Builds sem backend de janela compilam apenas `null` → runtime principal não quebra.
+- Redimensionamento: `ConfigureNotify` (X11) e `WM_SIZE` (Win32) viram evento de
+  janela; `Atualizar` reaplica superfície, z-buffer, recorte e, se a projeção foi
+  criada com aspecto `0`, refaz a perspectiva com o novo aspecto. O `XImage`
+  (X11) é recriado no tamanho novo; Win32 usa o client rect atualizado.
 
 ### 3.5 Fonte
 
@@ -149,13 +157,13 @@ Fonte committed — sem FreeType no runtime.
 
 ### 3.6 Erros
 
-Código oficial novo: **`NG-601`** (`NG_ERR_GRAFICOS`).
+Código oficial novo: **`NG-701`** (`NG_ERR_FATAL`, erro fatal).
 
 ---
 
 ## 4. API NG-Graphics (`Graphics.*`)
 
-São **75 funções nativas** registradas na tabela `Graphics` (o loader também
+São **84 funções nativas** registradas na tabela `Graphics` (o loader também
 aceita `@ng-graphics`, `@nggraphics` e `@nexus`). Assinaturas utilizadas na
 implementação:
 
@@ -165,10 +173,10 @@ implementação:
 | Render | `Limpar([cor])`, `Atualizar() -> bool`, `Pixel(x,y,cor)`, `Linha(...)`, `Retangulo(x,y,l,a,cor[,preenchido])`, `Circulo(cx,cy,raio,cor[,preenchido])`, `Triangulo(x1,y1,x2,y2,x3,y3,cor[,preenchido])`, `Texto(x,y,txt,cor[,escala])` |
 | Cores | `Cores() -> str`, `CorHex(cor) -> str`, `CorRGBA(r,g,b[,a]) -> number` |
 | Texturas/sprites | `Textura(l,a) -> id`, `TexturaCarregar(caminho) -> id`, `TexturaSalvar(id,caminho) -> bool`, `TexturaDestruir(id) -> bool`, `TexturaDimensoes(id) -> {largura,altura}`, `TexturaPixel(id,x,y) -> number`, `TexturaPixelDefinir(id,x,y,cor) -> bool`, `TexturaLimpar(id,cor) -> bool`, `Desenhar(id,x,y) -> bool`, `Sprite(id,sx,sy,sw,sh,x,y[,dw,dh]) -> bool` |
-| Eventos/input | `Evento() -> tabela|null`, `EventoInjetar(tipo,…) -> bool`, `EventoLimpar() -> bool`, `FecharJanela() -> bool`, `TeclaPressionada(t) -> bool`, `TeclaCodigo(nome) -> number`, `Mouse() -> {x,y,botao}` |
+| Eventos/input | `Evento() -> tabela|null`, `EventoInjetar(tipo,…) -> bool`, `EventoLimpar() -> bool`, `FecharJanela() -> bool`, `TeclaPressionada(t) -> bool`, `TeclaCodigo(nome) -> number`, `Mouse() -> {x,y,botao,botao_esq,botao_meio}`, `Roda() -> number` |
 | Tempo/FPS | `FPS() -> number`, `Tempo() -> number`, `Quadro() -> number`, `Dormir(ms) -> bool`, `LimitarFPS(fps) -> bool`, `MaxQuadros() -> number` |
-| Camera | `Camera(x,y[,zoom]) -> bool`, `CameraResetar() -> bool`, `Viewport(x,y,l,a) -> bool`, `ViewportResetar() -> bool` |
-| 3D | `Modo3D`, `Modo2D`, `Em3D`, `Camera3D`, `Projecao3D`, `ProjecaoOrto3D`, `Luz3D`, `Ambiente3D`, `Culling3D`, `Limpar3D`, `LimparProfundidade`, `Malha*`, `Desenhar3D` — ver seção 12 |
+| Camera | `Camera(x,y[,zoom]) -> bool`, `CameraResetar() -> bool`, `Viewport(x,y,l,a) -> bool`, `ViewportResetar() -> bool`, `EstadoSalvar() -> bool`, `EstadoRestaurar() -> bool` |
+| 3D | `Modo3D`, `Modo2D`, `Em3D`, `Camera3D`, `Projecao3D`, `ProjecaoOrto3D`, `Luz3D`, `LuzSol3D`, `Ambiente3D`, `Culling3D`, `Sombra3D`, `LuzPonto3D`, `LuzSpot3D`, `LuzesLimpar3D`, `Gizmo3D`, `Limpar3D`, `LimparProfundidade`, `Malha*`, `Desenhar3D` — ver seção 12 |
 | Backend/GPU | `UsarBackend`, `BackendDisponivel`, `GPU`, `Renderizador` — ver seções 13 e 15 |
 
 Exemplo:
@@ -204,10 +212,10 @@ Graphics.Fechar()
 
 - Windows ARM64: não compilado (GDI/ARM64 via mingw não validado neste ambiente);
   roadmap.
-- GPU: **opcional** na 4.0. O caminho OpenGL ES 2.0 usa `dlopen` em
-  `libEGL.so`/`libGLESv2.so` (sem headers nem link em tempo de build). Em
-  Windows, GPU fica indisponível por padrão (sem EGL) e o pedido `gpu` cai
-  para CPU com aviso honesto.
+- GPU: **Vulkan e OpenGL ES** na 4.1 (seleção via `Configurar(..., "vulkan"|"opengl"|"auto")`).
+  Ambos usam `dlopen` em runtime (loader Vulkan / `libEGL.so`+`libGLESv2.so`,
+  sem headers nem link em tempo de build). Em Windows, as camadas GPU são
+  stubs e o pedido cai para CPU com aviso honesto.
 
 ### 5.2 Verificação
 
@@ -239,11 +247,19 @@ make test-all          # inclui graphics, 3D, cobrinha e CLI
 make test-graphics     # bash testes/test_graphics.sh
 make test-graphics-3d  # bash testes/test_graphics_3d.sh
 make test-cobrinha     # headless, exemplos/jogo_cobrinha.ng
+bash testes/test_render_harness.sh bin/ng   # cenas determinísticas CPU/OpenGL/Vulkan
+bash testes/bench_render.sh bin/ng 640 480 30 cpu
 ```
+
+`testes/test_render_harness.sh` renderiza cenas determinísticas (primitivas com
+e sem culling, profundidade/clipping, luzes + sombra, UI antes/depois do 3D com
+mudança de viewport/câmera, e redimensionamento para tamanhos não múltiplos de
+4/8) e compara os PPM pixel a pixel entre CPU, OpenGL e Vulkan (tolerância
+configurável em `NG_RENDER_TOL`). `testes/bench_render.sh` mede quadros/s.
 
 `testes/test_graphics.sh` valida: API básica, primitivas, texturas/sprites,
 roundtrip PNG/BMP/TGA, câmera/viewport, eventos, loop com `NG_NEXUS_MAX_QUADROS`,
-erros `NG-601`, status Via 3.
+erros `NG-701`, status Via 3.
 
 `testes/test_graphics_3d.sh` valida: 2D + 3D no mesmo framebuffer, câmera,
 projeções, luz, malhas (incluindo engrenagem), pixels 3D, backend `terminal`,
@@ -326,14 +342,14 @@ make test-graphics
 O Nexus Core agora é **2D + 3D no mesmo framebuffer**. A API 2D existente
 continua intacta; o modo 3D é **aditivo**. O renderizador 3D é por software
 (rasterizador de triângulos) sobre a mesma superfície CPU, portanto funciona
-em qualquer backend (null/terminal/X11/Win32/OpenGL/Vulkan...).
+em qualquer backend (null/terminal/X11/Win32/Vulkan...).
 
 ### 12.1 Pipeline 3D
 
 ```
 modelo (TRS: posicao + rotacao graus XYZ + escala)
    -> view (camera 3D: eye/center/up, "look-at")
-   -> projecao (perspectiva OpenGL ou ortografica)
+   -> projecao (perspectiva ou ortografica)
    -> clip contra o plano "perto" (near)
    -> perspective divide -> NDC -> tela (pixels)
    -> z-test (z-buffer float) + rasterizacao com interpolacao perspectiva-correta
@@ -352,7 +368,13 @@ modelo (TRS: posicao + rotacao graus XYZ + escala)
 | `Graphics.Projecao3D(fov, aspecto, perto, longe)` | perspectiva; `aspecto<=0` usa proporção do framebuffer |
 | `Graphics.ProjecaoOrto3D(esq,dir,baixo,cima,perto,longe)` | projeção ortográfica |
 | `Graphics.Luz3D(dx,dy,dz [,cor])` | luz direcional (direção para onde a luz vai) + cor |
-| `Graphics.Ambiente3D(cor)` | luz ambiente |
+| `Graphics.LuzSol3D(dx,dy,dz [,cor, intensidade])` | sol direcional com intensidade (padrão 1.0) |
+| `Graphics.Ambiente3D(cor [,intensidade])` | luz ambiente (intensidade padrão 1.0) |
+| `Graphics.Sombra3D(ativo [,resolucao])` | liga/desliga sombras e define a resolução (padrão 256) |
+| `Graphics.LuzPonto3D(x,y,z [,cor, intensidade, alcance])` | luz pontual local (até 16 luzes) |
+| `Graphics.LuzSpot3D(x,y,z, dx,dy,dz [,cor, intensidade, alcance, abertura])` | luz spot local com cone em graus |
+| `Graphics.LuzesLimpar3D()` | remove todas as luzes locais (reenvie a cada quadro) |
+| `Graphics.Gizmo3D("mover"\|"rotacionar"\|"escalar"\|"none" [,x,y,z, tamanho, cor])` | desenha gizmo de transformação |
 | `Graphics.Culling3D(ativo)` | descarta faces traseiras (winding CCW = frente) |
 | `Graphics.Limpar3D(cor)` | limpa cor **e** profundidade |
 | `Graphics.LimparProfundidade()` | limpa só o z-buffer |
@@ -370,6 +392,16 @@ modelo (TRS: posicao + rotacao graus XYZ + escala)
 continuam funcionando em espaço de tela, **sem z-test**, inclusive por cima de
 3D no mesmo quadro. `Graphics.Limpar` aplica à camada de cor; 3D respeita z-buffer.
 
+**Regra de estado**: `Limpar`, `Limpar3D` e `Atualizar` **não** resetam recorte,
+câmera, `Modo3D` nem `Culling3D`; 2D e 3D compartilham o mesmo `Viewport`/`Camera`.
+Para isolar a UI de uma passada 3D use `EstadoSalvar()` antes e `EstadoRestaurar()`
+depois (pilha de 8 níveis), ou `ViewportResetar()`/`CameraResetar()` explicitamente.
+`Limpar(cor)` substitui o framebuffer (não faz blend, mesmo com alpha < 255).
+
+**Sombras**: `Sombra3D(true, resolucao)` gera mapas ortográficos por luz; o teste
+do sol é feito **por pixel** (posição de mundo interpolada) e o bias acompanha o
+ângulo da superfície. Mapas são reconstruídos a cada quadro.
+
 ### 12.3 Nível C (API pública, `include/ng_nexus.h`)
 
 `ng_nexus_modo3d`, `ng_nexus_camera3d`, `ng_nexus_projecao3d`,
@@ -378,23 +410,29 @@ continuam funcionando em espaço de tela, **sem z-test**, inclusive por cima de
 `ng_nexus_malha_definir`, `ng_nexus_malha_destruir`, `ng_nexus_malha_cubo`,
 `ng_nexus_malha_esfera`, `ng_nexus_malha_cilindro`, `ng_nexus_malha_plano`,
 `ng_nexus_malha_engrenagem`, `ng_nexus_desenhar3d`, `ng_nexus_desenhar3d_matriz`,
-`ng_nexus_mat4_trs`, `NGNexusVec3`, `NGNexusMat4`, `NGNexusVertice3D`.
+`ng_nexus_mat4_trs`, `ng_nexus_estado_salvar`, `ng_nexus_estado_restaurar`,
+`ng_nexus_luz_sol3d`, `ng_nexus_ambiente3d_intensidade`,
+`ng_nexus_sombra3d`, `ng_nexus_sombra3d_qualidade`, `ng_nexus_sombra_frame`,
+`ng_nexus_gizmo3d`, `ng_nexus_luz_ponto3d`, `ng_nexus_luz_spot3d`,
+`ng_nexus_luzes_limpar3d`, `ng_nexus_mouse_meio`, `ng_nexus_roda_consumir`,
+`NGNexusVec3`, `NGNexusMat4`, `NGNexusVertice3D`, `NGNexusGizmoModo`.
 Módulo de referência: `src/nexus/ng_nexus_3d.c`.
 
 ---
 
-## 13. Backends acelerados: biblioteca padrão OpenGL **e** Vulkan
+## 13. Backends acelerados: bibliotecas padrão OpenGL **e** Vulkan
 
 O motor foi estruturado para que **uma biblioteca padrão possa registrar um
-backend acelerado**. O núcleo não depende de OpenGL nem Vulkan; quando nenhum
-backend acelerado está registrado, tudo roda no renderizador **CPU/terminal**
-(com fallback honesto — não se alega aceleração que não existe).
+backend acelerado**. Os renderizadores Vulkan e OpenGL ES já vêm embutidos
+no núcleo (`src/nexus/ng_nexus_gpu_vulkan.c`, `src/nexus/ng_nexus_gpu_gles.c`);
+quando loader/dispositivo estão indisponíveis, tudo roda no renderizador
+**CPU/terminal** (com fallback honesto — não se alega aceleração que não existe).
 
 ### 13.1 Contrato público de backend (`include/ng_nexus.h`)
 
 ```c
 typedef struct NGNexusBackend {
-    const char* nome;                                   /* ex.: "opengl" / "vulkan" */
+    const char* nome;                                   /* ex.: "vulkan" */
     bool (*disponivel)(void);                           /* NULL = sempre */
     bool (*abrir)(struct NGNexusCtx*, char* erro, size_t cap);
     void (*fechar)(struct NGNexusCtx*);                 /* NULL ok */
@@ -416,7 +454,7 @@ desde que apresente o resultado. Registre **antes** de `Abrir()`. A seleção é
 janela real, e "terminal"/"null" ficam por último. Backend desconhecido →
 erro honesto; falha de abertura de backend não-headless cai para `null`.
 
-### 13.2 Biblioteca padrão nativa (ex.: `@opengl`, `@vulkan`)
+### 13.2 Biblioteca padrão nativa (ex.: `@vulkan`)
 
 Uma biblioteca padrão nativa em C combina `ng_native_module_register` com
 `ng_nexus_backend_registrar`:
@@ -425,32 +463,31 @@ Uma biblioteca padrão nativa em C combina `ng_native_module_register` com
 #include "ng_native_module.h"
 #include "ng_nexus.h"
 
-static NGNexusBackend meu_opengl = { .nome = "opengl", /* ... callbacks ... */ };
 static NGNexusBackend meu_vulkan = { .nome = "vulkan", /* ... callbacks ... */ };
 
 static void carregar(NGInterpreter* interp) {
     (void)interp;
-    ng_nexus_backend_registrar(&meu_opengl);   /* OpenGL */
-    ng_nexus_backend_registrar(&meu_vulkan);   /* Vulkan  */
+    ng_nexus_backend_registrar(&meu_vulkan);   /* Vulkan */
 }
 
 /* ponto de entrada chamado pelo runtime */
-void ng_minha_lib_register(void) { ng_native_module_register("opengl", carregar); }
+void ng_minha_lib_register(void) { ng_native_module_register("vulkan", carregar); }
 ```
 
-Depois, em NG: `Importar @opengl` / `Importar @vulkan`, `Graphics.UsarBackend("opengl")`
-(ou `NG_NEXUS_BACKEND=opengl`) e a mesma API 2D+3D roda no backend acelerado.
+Depois, em NG: `Importar @vulkan`, `Graphics.UsarBackend("vulkan")`
+(ou `NG_NEXUS_BACKEND=vulkan`) e a mesma API 2D+3D roda no backend acelerado.
 
 ### 13.3 Bibliotecas padrão NG incluídas (`libs/`)
 
-- `libs/opengl/index.ng` → `Importar @opengl`, namespace `OpenGL.*`
-  (`OpenGL.Disponivel`, `OpenGL.Inicializar`, `OpenGL.Camera`, `OpenGL.Projecao`,
-  `OpenGL.Luz`, `OpenGL.Ambiente`, `OpenGL.Limpar`, `OpenGL.Cubo`, `OpenGL.Esfera`,
-  `OpenGL.Cilindro`, `OpenGL.Plano`, `OpenGL.Engrenagem`, `OpenGL.Desenhar`,
-  `OpenGL.Atualizar`, `OpenGL.Fechar`). `Inicializar` reserva o backend
-  `"opengl"` e **cai para CPU** se nenhum backend nativo `"opengl"` estiver registrado.
-- `libs/vulkan/index.ng` → `Importar @vulkan`, namespace `Vulkan.*` (mesma API,
-  backend `"vulkan"`).
+- `libs/vulkan/index.ng` → `Importar @vulkan`, namespace `Vulkan.*`
+  (`Vulkan.Disponivel`, `Vulkan.Inicializar`, `Vulkan.Camera`, `Vulkan.Projecao`,
+  `Vulkan.Luz`, `Vulkan.Ambiente`, `Vulkan.Limpar`, `Vulkan.Cubo`, `Vulkan.Esfera`,
+  `Vulkan.Cilindro`, `Vulkan.Plano`, `Vulkan.Engrenagem`, `Vulkan.Desenhar`,
+  `Vulkan.Atualizar`, `Vulkan.Fechar`). `Inicializar` usa o renderizador Vulkan
+  embutido e **cai para CPU** se loader/dispositivo estiverem indisponíveis.
+- `libs/opengl/index.ng` → `Importar @opengl`, namespace `OpenGL.*` (mesma API).
+  `Inicializar` usa o renderizador OpenGL ES embutido e **cai para CPU** se
+  EGL/GLES estiverem indisponíveis.
 
 `Graphics.BackendDisponivel(nome)` informa se o backend existe;
 `Graphics.Backends()` lista os compilados/registrados.
@@ -497,33 +534,37 @@ make test-all                # inclui test-graphics + test-graphics-3d
 
 ---
 
-## 15. Aceleração da GPU (OpenGL ES) + fallback CPU
+## 15. Aceleração da GPU (Vulkan/OpenGL) + fallback CPU
 
-O renderizador é **ortogonal ao backend de saída**. Pedir `"gpu"`:
+O renderizador é **ortogonal ao backend de saída**. Pedir `"vulkan"` (ou `"opengl"`):
 
 ```ng
-Graphics.Configurar(640, 480, "Jogo", "gpu")     # ou "cpu" / "auto"
+Graphics.Configurar(640, 480, "Jogo", "vulkan")  # ou "opengl" / "cpu" / "auto" (auto = Vulkan -> OpenGL -> CPU)
 Graphics.Abrir()
-Print Graphics.Renderizador()                    # "gpu" ou "cpu"
-Print Graphics.GPU()                             # ex.: "OpenGL ES: Adreno ... | OpenGL ES 3.2 ..."
+Print Graphics.Renderizador()                    # "vulkan", "opengl" ou "cpu"
+Print Graphics.GPU()                             # ex.: "Vulkan: llvmpipe ... | API 1.4.x" ("" se CPU)
 ```
 
-- `NG_NEXUS_RENDER_GPU` → tenta **OpenGL ES 2.0 via EGL** (`src/nexus/ng_nexus_gpu_gles.c`).
-  **Sem dependência em tempo de build**: `dlopen`/`dlsym` de `libEGL.so` +
-  `libGLESv2.so` (Android `/system`, Mesa, ...); **sem headers GL**.
-- Contexto EGL **offscreen (pbuffer)** + GLES2; **nenhuma janela GL exigida**;
+- `NG_NEXUS_RENDERIZADOR=vulkan` → tenta **Vulkan** (`src/nexus/ng_nexus_gpu_vulkan.c`).
+  **Sem dependência em tempo de build**: `dlopen`/`dlsym` do loader
+  (`libvulkan.so.1`/`libvulkan.so`, Android `/system`, Mesa, ...); **sem headers Vulkan**.
+- `NG_NEXUS_RENDERIZADOR=opengl` → tenta **OpenGL ES 2.0 via EGL**
+  (`src/nexus/ng_nexus_gpu_gles.c`, `dlopen` de `libEGL.so`+`libGLESv2.so`).
+  `auto` tenta Vulkan e então OpenGL; `cpu` força o rasterizador software.
+  A variável precede o renderer passado em `Graphics.Configurar`.
+- Contexto Vulkan **offscreen** (sem surface); **nenhuma janela exigida**;
   funciona junto com qualquer backend de saída (`terminal`, `null`, `x11`, `win32`, ...).
-- Pipeline GPU **render-to-texture**: o frame é enviado como textura, renderizado
-  na GPU (fullscreen quad + shader passthrough em FBO), lido de volta
-  (`glReadPixels`) para o framebuffer, e então apresentado pelo backend.
-  A rasterização de geometria (2D/3D) continua no CPU por portabilidade — a
-  GPU faz render-to-texture + apresentação + (por contrato de backend, um
-  backend `"opengl"`/`"vulkan"` registrado pode renderizar 100% na GPU).
-- **Fallback honesto**: se `libEGL`/`libGLESv2` ausentes ou contexto falha,
-  `renderizador` cai para `"cpu"`, `Graphics.Renderizador()=="cpu"`,
-  `Graphics.GPU()==""`, erro informativo em `Graphics.Erro()`. Não se alega
-  aceleração inexistente. Em `_WIN32`, GPU indisponível por padrão (use
-  backend acelerado registrado).
+- Pipeline GPU **render-to-texture**: o frame é enviado como imagem, renderizado
+  na GPU (fullscreen triangle + shader passthrough em framebuffer Vulkan),
+  lido de volta (`vkCmdCopyImageToBuffer`) para o framebuffer, e então
+  apresentado pelo backend. A rasterização de geometria (2D/3D) continua no
+  CPU por portabilidade — a GPU faz o passe de apresentação + (por contrato
+  de backend, um backend `"vulkan"` registrado pode renderizar 100% na GPU).
+- **Fallback honesto**: se o loader/dispositivo Vulkan estiver indisponível
+  ou a criação do pipeline falhar, `renderizador` cai para `"cpu"`,
+  `Graphics.Renderizador()=="cpu"`, `Graphics.GPU()==""`, erro informativo
+  em `Graphics.Erro()`. Não se alega aceleração inexistente. Em `_WIN32`,
+  esta camada não carrega o loader (stub) e cai para CPU.
 - 3D (`Modo3D`) usa o mesmo framebuffer; em `gpu`, o z-buffer/software-render
   alimenta o pipeline GPU. **2D + 3D + GPU coexistem.**
 
@@ -534,7 +575,7 @@ Nível C: `ng_nexus_gpu_*` interno; `ng_nexus_gpu_info()` público.
 ## 16. Jogo da cobrinha (Nokia) — `exemplos/jogo_cobrinha.ng`
 
 Cobrinha estilo Nokia **100% em NG** sobre NG-Graphics, com **aceleração da
-GPU** (`Graphics.Configurar(..., "gpu")`). Lógica em NG puro; corpo da cobra
+GPU** (`Graphics.Configurar(..., "vulkan")`). Lógica em NG puro; corpo da cobra
 como lista JSON `[[x,y],...]` (cauda→cabeça); maca pseudo-aleatória (LCG);
 pontos; colisão com parede/autocolisão; game over; HUD.
 
@@ -600,9 +641,9 @@ Graphics.Abrir()
 2. Aloca o **framebuffer** `uint32_t[l * a]` no formato `0xAARRGGBB`
    (little-endian: B,G,R,A).
 3. `ng_nexus_render_reset()` zera câmera/viewport 2D e contadores.
-4. Se o renderizador pedido é `gpu`, tenta `ng_gpu_init()`:
-   `dlopen("libEGL.so")` + `dlopen("libGLESv2.so")`, cria contexto EGL
-   **offscreen (pbuffer)** e um FBO. Falhou? Marca aviso e volta para `cpu`.
+4. Se o renderizador pedido é `vulkan` (ou `auto`), tenta `ng_vk_init()`:
+   carrega o loader Vulkan via `dlopen`, cria device **offscreen** e o
+   pipeline de apresentação. Falhou? Marca aviso e volta para `cpu`.
 5. Escolhe o backend de saída (`null`, `x11`, `win32` ou `terminal`) e chama
    `abrir()`; se o backend falhar, cai para `null` (headless).
 6. Estado → `ABERTO`. `Graphics.Backend()`, `Graphics.Renderizador()` e
@@ -686,12 +727,13 @@ Graphics.Desenhar3D(Peca, 0, 0, 0, 20, 35, 0)
 
 ### 17.8 Passo 7 — GPU (opcional)
 
-Se `Configurar(..., "gpu")` e EGL/GLES existirem:
+Se `Configurar(..., "vulkan")` e o loader/dispositivo Vulkan existirem
+(ou `"opengl"` com EGL/GLES, via `ng_gpu_init()`):
 
-1. `ng_gpu_init()` cria o contexto offscreen e o FBO.
-2. O framebuffer CPU é enviado como **textura** (`glTexImage2D`).
-3. Um **fullscreen quad** com shader passthrough renderiza no FBO.
-4. `glReadPixels` traz o resultado de volta ao framebuffer.
+1. `ng_vk_init()`/`ng_gpu_init()` cria a instância/device offscreen.
+2. O framebuffer CPU é enviado como **imagem/textura** para a GPU.
+3. Um **fullscreen triangle/quad** com shader passthrough renderiza no alvo.
+4. A cópia de volta traz o resultado ao framebuffer de saída.
 5. O backend de saída apresenta a imagem normalmente.
 
 Sem EGL/GLES (ou em Windows), o motor usa **CPU** e informa isso em

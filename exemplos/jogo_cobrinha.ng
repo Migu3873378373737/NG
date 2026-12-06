@@ -1,8 +1,8 @@
 # NG-Graphics — JOGO DA COBRINHA (estilo Nokia)
 #
 # Motor grafico NG (Nexus Core), 2D no framebuffer, com ACELERACAO DA GPU.
-# A logica da cobra em NG puro; renderizador pedido = "gpu" (OpenGL ES via EGL
-# em runtime; fallback honesto para CPU se a GPU nao estiver disponivel).
+# A logica da cobra em NG puro; renderizador pedido = "vulkan" (loader Vulkan
+# em runtime; fallback honesto para CPU se o dispositivo nao estiver disponivel).
 #
 # Controles:
 #   Setas / WASD    mover
@@ -13,8 +13,8 @@
 #   NG_NEXUS_BACKEND=terminal ./ng executar exemplos/jogo_cobrinha.ng
 #   bash ng.sh executar exemplos/jogo_cobrinha.ng
 #
-# GPU: Graphics.Configurar(..., "gpu"); veja Graphics.Renderizador() ("gpu"/"cpu")
-#      e Graphics.GPU() (renderer OpenGL ES).
+# GPU: Graphics.Configurar(..., "vulkan"); veja Graphics.Renderizador() ("vulkan"/"cpu")
+#      e Graphics.GPU() (info do dispositivo Vulkan).
 # Teste headless (CI, sem teclado):
 #   NG_NEXUS_BACKEND=null NG_NEXUS_MAX_QUADROS=20 ./ng executar exemplos/jogo_cobrinha.ng
 
@@ -31,11 +31,11 @@ Passo   = 8                 # frames por passo da cobra (velocidade)
 
 # backend de saida opcional por env NG_NEXUS_BACKEND; aqui nao forcamos.
 # Aceleracao da GPU:
-Graphics.Configurar(Largura, Altura, "Cobrinha NG", "gpu")
+Graphics.Configurar(Largura, Altura, "Cobrinha NG", "vulkan")
 Graphics.Abrir()
 
 Print "Renderizador:"
-Print Graphics.Renderizador()        # "gpu" se OpenGL ES disponivel, senao "cpu"
+Print Graphics.Renderizador()        # "vulkan" se disponivel, senao "cpu"
 Print Graphics.GPU()                 # info do dispositivo GPU ("" se CPU)
 
 # ---------------- estado ----------------

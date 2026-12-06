@@ -2,52 +2,31 @@
 # ----------------------------------------------------------------------------
 # Suporte a OpenGL para o NG-Graphics (Nexus Core) — motor 2D + 3D.
 #
-# O nucleo grafico da NG ja e 2D+3D por software (CPU). Esta biblioteca padrao
-# RESERVA o backend "opengl" e expoe a API 3D sob o nome OpenGL.*
-#
-# Um modulo nativo / biblioteca padrao nativa (C) pode registrar um backend
-# OpenGL acelerado em C:
-#
-#     #include "ng_nexus.h"
-#     static NGNexusBackend meu_opengl = {
-#         .nome = "opengl", .disponivel = ..., .abrir = ...,
-#         .fechar = ..., .presentar = ..., .pump = ..., .titulo = ...
-#     };
-#     ng_nexus_backend_registrar(&meu_opengl);   /* ver include/ng_nexus.h */
-#
-# Enquanto nenhum backend "opengl" nativo estiver registrado, Inicializar()
-# cai (com honestidade) para o renderizador CPU/terminal do Nexus Core — a
-# geometria 3D e a API continuam iguais. Ver NG-GRAPHICS.md secao 3D/OpenGL.
+# O nucleo grafico da NG (Nexus Core) rasteriza 2D+3D por software (CPU) e
+# apresenta o frame com o renderizador OpenGL ES embutido
+# (src/nexus/ng_nexus_gpu_gles.c, via EGL/GLES2 em runtime); sem EGL/GLES,
+# o motor cai (com honestidade) para o renderizador CPU — a geometria 3D e
+# a API continuam iguais. Esta biblioteca expoe a API 3D sob OpenGL.*
+# Ver NG-GRAPHICS.md secao 3D/OpenGL.
 # ----------------------------------------------------------------------------
 Importar @graphics
 
 OpenGL = []
 
-# Ha um backend "opengl" registrado neste processo?
+# O renderizador OpenGL esta ativo neste processo? (apos Abrir)
 Função OpenGL_Disponivel() [
-    Y = Graphics.BackendDisponivel("opengl")
+    Y = Graphics.Renderizador() == "opengl"
 ]
 
-# Inicializa janela + modo 3D usando backend OpenGL; cai para CPU se ausente.
-# Devolve verdadeiro se o backend OpenGL acelerado foi usado.
+# Inicializa janela + modo 3D usando o renderizador OpenGL; cai para CPU
+# (com honestidade) se EGL/GLES estiverem indisponiveis.
+# Devolve verdadeiro se o renderizador OpenGL acelerado foi usado.
 Função OpenGL_Inicializar(l, a, titulo) [
-    Y = false
-    Se Graphics.BackendDisponivel("opengl") [
-        Graphics.UsarBackend("opengl")
-        Graphics.Configurar(l, a, titulo, "cpu")
-        Se Graphics.Abrir() [
-            Graphics.Modo3D(true)
-            Y = true
-        ]
-    ]
-    Se Y == false [
-        # sem backend OpenGL registrado: CPU (renderizador por software)
-        Graphics.UsarBackend("")
-        Graphics.Configurar(l, a, titulo, "cpu")
-        Graphics.Abrir()
-        Graphics.Modo3D(true)
-        Y = false
-    ]
+    Graphics.UsarBackend("")
+    Graphics.Configurar(l, a, titulo, "opengl")
+    Graphics.Abrir()
+    Graphics.Modo3D(true)
+    Y = Graphics.Renderizador() == "opengl"
 ]
 
 # Camera 3D: posicao (px,py,pz), alvo (ax,ay,az), cima = +y.

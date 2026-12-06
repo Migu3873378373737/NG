@@ -1,0 +1,33 @@
+Importar @graphics
+
+Graphics.UsarBackend("terminal")
+Graphics.Configurar(64, 32, "Test Lights", "cpu")
+Graphics.Abrir()
+Graphics.Modo3D(true)
+Graphics.Projecao3D(60.0, 2.0, 0.1, 100.0)
+Graphics.Camera3D(0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+
+# Test Sun Light
+Graphics.Luz3D(-0.4, -0.7, -1.0, "branco")
+Graphics.Ambiente3D("#303030")
+
+# Test Point Light
+Graphics.LuzPonto3D(1.0, 1.0, 1.0, "amarelo", 1.5, 10.0)
+
+# Test Spot Light
+Graphics.LuzSpot3D(0.0, 3.0, 2.0,  0.0, -1.0, -0.5, "azul", 2.0, 15.0, 45.0)
+
+Cubo = Graphics.MalhaCubo(1.0, "branco")
+Graphics.Limpar("#000000")
+Graphics.Desenhar3D(Cubo, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+Graphics.Atualizar()
+
+# Clear lights and test individual lights
+Graphics.LuzesLimpar3D()
+Graphics.LuzPonto3D(-1.0, 1.0, 1.0, "verde", 1.0, 5.0)
+Graphics.Limpar("#000000")
+Graphics.Desenhar3D(Cubo, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+Graphics.Atualizar()
+
+Graphics.Fechar()
+Print "LIGHTS-TEST-OK"

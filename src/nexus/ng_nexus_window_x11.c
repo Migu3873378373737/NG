@@ -34,8 +34,10 @@ typedef struct {
 static int keysym_para_codigo(KeySym ks) {
     if (ks >= 0x20 && ks <= 0x7E) return (int)ks;
     switch (ks) {
-        case XK_Return:     return '\r';
-        case XK_BackSpace:  return 8;
+        case XK_Return:
+        case XK_KP_Enter:   return '\r';
+        case XK_BackSpace:
+        case XK_Delete:     return 8;
         case XK_Tab:        return 264;
         case XK_Escape:     return 263;
         case XK_Left:       return 256;
@@ -48,6 +50,10 @@ static int keysym_para_codigo(KeySym ks) {
         case XK_Control_R:  return 261;
         case XK_Alt_L:
         case XK_Alt_R:      return 262;
+        case XK_Page_Up:    return 265;
+        case XK_Page_Down:  return 266;
+        case XK_Home:       return 267;
+        case XK_End:        return 268;
         default:            return 0;
     }
 }
@@ -159,7 +165,28 @@ static void x11_fechar(NGNexusCtx* ctx) {
 
 static void x11_presentar(NGNexusCtx* ctx) {
     NGNexusX11* d = (NGNexusX11*)ctx->backend_dados;
-    if (!d || !d->img || !ctx->fb) return;
+    if (!d || !ctx->fb) return;
+    if (!d->img || d->l != ctx->fb_l || d->a != ctx->fb_a) {
+        /* Redimensionou: recria o XImage no tamanho atual da superficie. */
+        int screen = DefaultScreen(d->dpy);
+        XImage* img = XCreateImage(d->dpy, DefaultVisual(d->dpy, screen),
+                                   (unsigned)DefaultDepth(d->dpy, screen), ZPixmap, 0,
+                                   NULL, (unsigned)ctx->fb_l, (unsigned)ctx->fb_a, 32, 0);
+        if (!img || img->bits_per_pixel != 32) {
+            if (img) XDestroyImage(img);
+            return;
+        }
+        img->data = (char*)calloc(1, (size_t)img->bytes_per_line * (size_t)ctx->fb_a);
+        if (!img->data) {
+            img->data = NULL;
+            XDestroyImage(img);
+            return;
+        }
+        if (d->img) XDestroyImage(d->img);
+        d->img = img;
+        d->l = ctx->fb_l;
+        d->a = ctx->fb_a;
+    }
     int l = ctx->fb_l < d->l ? ctx->fb_l : d->l;
     int a = ctx->fb_a < d->a ? ctx->fb_a : d->a;
 
@@ -191,6 +218,15 @@ static void x11_pump(NGNexusCtx* ctx) {
         switch (e.type) {
             case KeyPress:
             case KeyRelease: {
+                /* Auto-repeat do X11 gera Release+Press da mesma tecla:
+                   descarta o Release espurio para nao piscar o estado. */
+                if (e.type == KeyRelease && XPending(d->dpy) > 0) {
+                    XEvent prox;
+                    XPeekEvent(d->dpy, &prox);
+                    if (prox.type == KeyPress && prox.xkey.keycode == e.xkey.keycode &&
+                        prox.xkey.time == e.xkey.time)
+                        break;
+                }
                 KeySym ks = XLookupKeysym(&e.xkey, 0);
                 ev.tipo = NG_NEXUS_EVT_TECLA;
                 ev.tecla = keysym_para_codigo(ks);
@@ -204,13 +240,18 @@ static void x11_pump(NGNexusCtx* ctx) {
             case ButtonPress:
             case ButtonRelease: {
                 int b = e.xbutton.button;
-                if (b == 4 || b == 5) {
-                    /* Roda do mouse: reportada como toque na direcao vertical. */
+                bool roda = (b == 4 || b == 5);
+                if (roda) {
+                    /* Roda: acumula para Graphics.Roda(); NAO mexe no botao
+                       esquerdo (o codigo antigo fazia o scroll "clicar"). */
                     ev.tipo = NG_NEXUS_EVT_TOQUE;
                     ev.x = e.xbutton.x;
                     ev.y = e.xbutton.y;
                     ev.id = (b == 4) ? -1 : -2;
-                    ev.pressionada = (e.type == ButtonPress);
+                    ev.pressionada = false;
+                    if (e.type == ButtonPress) ctx->roda += (b == 4) ? 1 : -1;
+                    ctx->mouse_x = ev.x;
+                    ctx->mouse_y = ev.y;
                 } else {
                     ev.tipo = NG_NEXUS_EVT_MOUSE_BOTAO;
                     ev.botao = (b == 3) ? 2 : (b == 2) ? 1 : 0;
@@ -219,7 +260,7 @@ static void x11_pump(NGNexusCtx* ctx) {
                     ev.pressionada = (e.type == ButtonPress);
                 }
                 ng_nexus_fila_push(ctx, &ev);
-                ng_nexus_input_atualizar(ctx, &ev);
+                if (!roda) ng_nexus_input_atualizar(ctx, &ev);
                 break;
             }
             case MotionNotify:

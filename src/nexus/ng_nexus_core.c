@@ -243,6 +243,16 @@ static const NGNexusBackend* escolher_backend(NGNexusCtx* ctx, char* erro, size_
     return NULL;
 }
 
+/* Tabela de renderers GPU (Vulkan/OpenGL) atras da interface fina acima. */
+static const NGNexusGpuOps OPS_VULKAN = { ng_vk_init, ng_vk_process, ng_vk_shutdown, ng_vk_ready, ng_vk_info };
+static const NGNexusGpuOps OPS_OPENGL = { ng_gpu_init, ng_gpu_process, ng_gpu_shutdown, ng_gpu_ready, ng_gpu_info };
+
+const NGNexusGpuOps* ng_rend_ops(NGNexusRenderizador r) {
+    if (r == NG_NEXUS_RENDER_VULKAN) return &OPS_VULKAN;
+    if (r == NG_NEXUS_RENDER_OPENGL) return &OPS_OPENGL;
+    return NULL;
+}
+
 bool ng_nexus_abrir(void) {
     NGNexusCtx* ctx = ng_nexus_ctx();
     ng_nexus_init();
@@ -269,17 +279,49 @@ bool ng_nexus_abrir(void) {
         }
     }
     ng_nexus_render_reset(ctx);
+    ctx->req_l = 0;
+    ctx->req_a = 0;
 
-    /* GPU: tenta OpenGL ES (EGL+GLES2, runtime dlopen). Fallback CPU honesto. */
-    if (ctx->renderizador == NG_NEXUS_RENDER_GPU) {
-        if (ng_gpu_init(ctx->fb_l, ctx->fb_a)) {
-            /* GPU disponivel: render-to-texture + readback antes de apresentar */
+    /* GPU: pedido -> renderer (Vulkan/OpenGL) via interface ng_rend_ops.
+       "auto" tenta Vulkan, depois OpenGL; explicito cai para o outro GPU e
+       entao CPU (software), sempre com aviso honesto. */
+    if (ctx->renderizador == NG_NEXUS_RENDER_AUTO ||
+        ctx->renderizador == NG_NEXUS_RENDER_VULKAN ||
+        ctx->renderizador == NG_NEXUS_RENDER_OPENGL) {
+        NGNexusRenderizador pedido = ctx->renderizador;
+        NGNexusRenderizador ordem[2];
+        int n_ordem = 0;
+        if (pedido == NG_NEXUS_RENDER_OPENGL) {
+            ordem[n_ordem++] = NG_NEXUS_RENDER_OPENGL;
         } else {
-            ctx->aviso_gpu = true;
+            ordem[n_ordem++] = NG_NEXUS_RENDER_VULKAN;
+            ordem[n_ordem++] = NG_NEXUS_RENDER_OPENGL;
+        }
+        bool ok = false;
+        for (int i = 0; i < n_ordem && !ok; i++) {
+            const NGNexusGpuOps* ops = ng_rend_ops(ordem[i]);
+            if (ops && ops->iniciar(ctx->fb_l, ctx->fb_a)) {
+                ctx->renderizador = ordem[i];
+                ok = true;
+            }
+        }
+        if (!ok) {
             ctx->renderizador = NG_NEXUS_RENDER_CPU;
+            if (pedido != NG_NEXUS_RENDER_AUTO) {
+                ctx->aviso_gpu = true;
+                if (ctx->erro[0] == '\0') {
+                    ng_nexus_definir_erro_fmt(ctx,
+                        "Renderizador '%s' indisponivel; usando o software renderer (CPU).",
+                        pedido == NG_NEXUS_RENDER_OPENGL ? "opengl" : "vulkan");
+                }
+            }
+        } else if (pedido != NG_NEXUS_RENDER_AUTO && ctx->renderizador != pedido) {
+            ctx->aviso_gpu = true;
             if (ctx->erro[0] == '\0') {
-                ng_nexus_definir_erro(ctx,
-                    "Renderizador 'gpu' indisponivel (sem EGL/OpenGL ES); usando o software renderer (CPU).");
+                ng_nexus_definir_erro_fmt(ctx,
+                    "Renderizador '%s' indisponivel; usando '%s' (GPU).",
+                    pedido == NG_NEXUS_RENDER_OPENGL ? "opengl" : "vulkan",
+                    ctx->renderizador == NG_NEXUS_RENDER_OPENGL ? "opengl" : "vulkan");
             }
         }
     }
@@ -352,7 +394,8 @@ bool ng_nexus_fechar(void) {
 
 /* Encerra backend + recursos de sessao (mantem o contexto alocado). */
 static void ng_nexus_encerrar_interno(NGNexusCtx* ctx) {
-    ng_gpu_shutdown();          /* libera contexto GPU (se criado) */
+    ng_vk_shutdown();           /* libera contexto Vulkan (se criado) */
+    ng_gpu_shutdown();          /* libera contexto OpenGL ES (se criado) */
     if (ctx->backend) {
         if (ctx->backend->fechar) ctx->backend->fechar(ctx);
         /* O backend libera o proprio estado em backend_dados. */
@@ -363,6 +406,7 @@ static void ng_nexus_encerrar_interno(NGNexusCtx* ctx) {
     ctx->fechamento_solicitado = false;
     for (int i = 0; i < NG_NEXUS_MAX_TECLAS; i++) ctx->teclas[i] = false;
     ctx->mouse_esq = ctx->mouse_meio = ctx->mouse_dir = false;
+    ctx->roda = 0;
 }
 
 void ng_nexus_shutdown(void) {
@@ -373,6 +417,7 @@ void ng_nexus_shutdown(void) {
         ng_nexus_encerrar_interno(ctx);
         ctx->estado = NG_NEXUS_ESTADO_FECHADO;
     }
+    ng_vk_shutdown();
     ng_gpu_shutdown();
     /* Texturas e superficie: liberados de verdade (maior custo de memoria). */
     for (int i = 0; i < ctx->texturas_cap; i++) {
@@ -412,11 +457,14 @@ const char* ng_nexus_backend_atual(void) {
 
 const char* ng_nexus_renderizador_atual(void) {
     if (!g_ctx.inicializado) return "cpu";
-    return g_ctx.renderizador == NG_NEXUS_RENDER_GPU ? "gpu" : "cpu";
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_VULKAN) return "vulkan";
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_OPENGL) return "opengl";
+    return "cpu";
 }
 
 const char* ng_nexus_gpu_info(void) {
-    return (g_ctx.renderizador == NG_NEXUS_RENDER_GPU && ng_gpu_ready()) ? ng_gpu_info() : "";
+    const NGNexusGpuOps* ops = ng_rend_ops(g_ctx.renderizador);
+    return (ops && ops->pronto()) ? ops->info() : "";
 }
 
 const char* ng_nexus_status(void) {
@@ -481,6 +529,37 @@ void ng_nexus_liberar_superficie(NGNexusCtx* ctx) {
     ng_nexus_3d_liberar_zbuf(ctx);
 }
 
+void ng_nexus_aplicar_redimensionamento(NGNexusCtx* ctx) {
+    int l = ctx->req_l, a = ctx->req_a;
+    ctx->req_l = 0;
+    ctx->req_a = 0;
+    if (l < NG_NEXUS_DIM_MIN || a < NG_NEXUS_DIM_MIN) return;
+    if (l == ctx->fb_l && a == ctx->fb_a) return;
+
+    uint32_t* novo_fb = (uint32_t*)calloc((size_t)l * (size_t)a, sizeof(uint32_t));
+    float* novo_zb = (float*)malloc((size_t)l * (size_t)a * sizeof(float));
+    if (!novo_fb || !novo_zb) {
+        free(novo_fb);
+        free(novo_zb);
+        return;   /* mantem a superficie anterior */
+    }
+    free(ctx->fb);
+    free(ctx->zbuf);
+    ctx->fb = novo_fb;
+    ctx->fb_l = l;
+    ctx->fb_a = a;
+    ctx->zbuf = novo_zb;
+    ctx->zbuf_l = l;
+    ctx->zbuf_a = a;
+    ng_nexus_3d_limpar_profundidade_ctx(ctx);
+    ctx->clip_x = 0;
+    ctx->clip_y = 0;
+    ctx->clip_l = l;
+    ctx->clip_a = a;
+    if (ctx->proj3d_auto)
+        ng_nexus_projecao3d(ctx->proj3d_fov, 0.0f, ctx->perto3d, ctx->proj3d_longe);
+}
+
 /* ------------------------------------------------------------------ */
 /* Loop de quadros e tempo                                             */
 /* ------------------------------------------------------------------ */
@@ -505,9 +584,21 @@ bool ng_nexus_atualizar(void) {
         return false;
     }
 
-    /* 0. GPU: processa o frame na GPU (render-to-texture + readback) antes de apresentar. */
-    if (ctx->renderizador == NG_NEXUS_RENDER_GPU && ng_gpu_ready() && ctx->fb && ctx->fb_l > 0 && ctx->fb_a > 0) {
-        ng_gpu_process(ctx->fb, ctx->fb_l, ctx->fb_a, ctx->fb);
+    /* 0a. Redimensionamento pedido pelo backend (superficie/zbuf/clip/projecao). */
+    ng_nexus_aplicar_redimensionamento(ctx);
+
+    /* 0b. Z-buffer limpo a cada quadro (o desenho do proximo quadro comeca limpo). */
+    ng_nexus_3d_limpar_profundidade_ctx(ctx);
+
+    /* 0. Sombras (editor 3D / WorldEnvironment): renderiza mapas de profundidade */
+    ng_nexus_sombra_frame(ctx);
+
+    /* 0. GPU: processa o frame no renderer ativo (render-to-texture +
+       readback, com resize/recreate interno por tamanho) antes de apresentar. */
+    {
+        const NGNexusGpuOps* gops = ng_rend_ops(ctx->renderizador);
+        if (gops && gops->pronto() && ctx->fb && ctx->fb_l > 0 && ctx->fb_a > 0)
+            gops->processar(ctx->fb, ctx->fb_l, ctx->fb_a, ctx->fb);
     }
 
     /* 1. Apresenta a superficie na janela (no-op no backend headless). */
@@ -795,6 +886,46 @@ bool ng_nexus_camera_resetar(void) {
     return true;
 }
 
+bool ng_nexus_estado_salvar(void) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    ng_nexus_trava_lock(&ctx->trava);
+    if (ctx->estado_pilha_n >= NG_NEXUS_ESTADO_PILHA) {
+        ng_nexus_trava_unlock(&ctx->trava);
+        return false;
+    }
+    NGNexusEstadoSalvo* e = &ctx->estado_pilha[ctx->estado_pilha_n++];
+    e->clip_x = ctx->clip_x; e->clip_y = ctx->clip_y;
+    e->clip_l = ctx->clip_l; e->clip_a = ctx->clip_a;
+    e->cam_x = ctx->cam_x; e->cam_y = ctx->cam_y; e->cam_zoom = ctx->cam_zoom;
+    e->modo3d = ctx->modo3d; e->culling3d = ctx->culling3d;
+    e->proj3d = ctx->proj3d; e->view3d = ctx->view3d;
+    e->cam_eye3d = ctx->cam_eye3d; e->perto3d = ctx->perto3d;
+    e->proj3d_auto = ctx->proj3d_auto;
+    e->proj3d_fov = ctx->proj3d_fov; e->proj3d_longe = ctx->proj3d_longe;
+    ng_nexus_trava_unlock(&ctx->trava);
+    return true;
+}
+
+bool ng_nexus_estado_restaurar(void) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    ng_nexus_trava_lock(&ctx->trava);
+    if (ctx->estado_pilha_n <= 0) {
+        ng_nexus_trava_unlock(&ctx->trava);
+        return false;
+    }
+    NGNexusEstadoSalvo* e = &ctx->estado_pilha[--ctx->estado_pilha_n];
+    ctx->clip_x = e->clip_x; ctx->clip_y = e->clip_y;
+    ctx->clip_l = e->clip_l; ctx->clip_a = e->clip_a;
+    ctx->cam_x = e->cam_x; ctx->cam_y = e->cam_y; ctx->cam_zoom = e->cam_zoom;
+    ctx->modo3d = e->modo3d; ctx->culling3d = e->culling3d;
+    ctx->proj3d = e->proj3d; ctx->view3d = e->view3d;
+    ctx->cam_eye3d = e->cam_eye3d; ctx->perto3d = e->perto3d;
+    ctx->proj3d_auto = e->proj3d_auto;
+    ctx->proj3d_fov = e->proj3d_fov; ctx->proj3d_longe = e->proj3d_longe;
+    ng_nexus_trava_unlock(&ctx->trava);
+    return true;
+}
+
 /* Wrappers publicos das primitivas (aplicam camera + recorte no renderizador). */
 
 void ng_nexus_limpar(NGNexusCor cor) {
@@ -802,7 +933,7 @@ void ng_nexus_limpar(NGNexusCor cor) {
     if (!ctx->fb) return;
     ng_nexus_trava_lock(&ctx->trava);
     ng_nexus_render_limpar(ctx, cor);
-    if (ctx->modo3d) ng_nexus_3d_limpar_profundidade_ctx(ctx);  /* 3D: limpa z-buffer */
+    ng_nexus_3d_limpar_profundidade_ctx(ctx);  /* clear de cor+depth (no-op sem zbuf) */
     ng_nexus_trava_unlock(&ctx->trava);
 }
 

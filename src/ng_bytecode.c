@@ -1,6 +1,9 @@
 #include "ng_bytecode.h"
 #include "ng_error.h"
 #include "ng_lexer.h"
+#include "ng_module.h"
+#include "ng_collection.h"
+#include "ng_runtime.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -132,13 +135,110 @@ static bool bc_compile_expr(NGBytecodeCompiler* comp, NGAstNode* node) {
                 comp->failed = true;
                 return false;
             }
-            if (!bc_compile_expr(comp, node->as.binary_expr.left)) return false;
-            if (!bc_compile_expr(comp, node->as.binary_expr.right)) return false;
+            NGAstNode* ln = node->as.binary_expr.left;
+            NGAstNode* rn = node->as.binary_expr.right;
+            /* constant folding: literal op literal */
+            if (ln && rn && ln->type == NG_AST_EXPR_LITERAL && rn->type == NG_AST_EXPR_LITERAL) {
+                const NGValue* lv = &ln->as.literal_expr.value;
+                const NGValue* rv = &rn->as.literal_expr.value;
+                bool folded = false;
+                NGValue c = ng_val_null();
+                if (lv->type == NG_VAL_NUMBER && rv->type == NG_VAL_NUMBER) {
+                    double a = lv->as.number, b = rv->as.number, r = 0.0;
+                    bool is_num = true;
+                    switch (op) {
+                        case OP_ADD: r = a + b; break;
+                        case OP_SUB: r = a - b; break;
+                        case OP_MUL: r = a * b; break;
+                        case OP_DIV: r = (b == 0.0 ? 0.0 : a / b); break;
+                        case OP_MOD: r = (b == 0.0 ? 0.0 : fmod(a, b)); break;
+                        default: is_num = false; break;
+                    }
+                    if (is_num) { c = ng_val_number(r); folded = true; }
+                    else {
+                        bool rb = false; bool is_bool = true;
+                        switch (op) {
+                            case OP_EQ:  rb = a == b; break;
+                            case OP_NEQ: rb = a != b; break;
+                            case OP_LT:  rb = a < b; break;
+                            case OP_LTE: rb = a <= b; break;
+                            case OP_GT:  rb = a > b; break;
+                            case OP_GTE: rb = a >= b; break;
+                            default: is_bool = false; break;
+                        }
+                        if (is_bool) { c = ng_val_bool(rb); folded = true; }
+                    }
+                } else if (op == OP_ADD && lv->type == NG_VAL_STRING && rv->type == NG_VAL_STRING) {
+                    const char* a = lv->as.string ? lv->as.string : "";
+                    const char* b = rv->as.string ? rv->as.string : "";
+                    size_t la = strlen(a), lb = strlen(b);
+                    char* s = (char*)malloc(la + lb + 1);
+                    if (s) {
+                        memcpy(s, a, la);
+                        memcpy(s + la, b, lb + 1);
+                        c = ng_val_string_take(s);
+                        folded = true;
+                    }
+                }
+                if (folded) {
+                    int32_t idx = bc_add_const(comp->chunk, c);
+                    if (idx < 0) { comp->failed = true; return false; }
+                    return bc_emit(comp, OP_PUSH_CONST, idx, 0) >= 0;
+                }
+            }
+            if (!bc_compile_expr(comp, ln)) return false;
+            if (!bc_compile_expr(comp, rn)) return false;
             return bc_emit(comp, op, 0, 0) >= 0;
         }
 
+        case NG_AST_EXPR_ARRAY: {
+            size_t count = node->as.array_expr.count;
+            for (size_t i = 0; i < count; i++) {
+                if (!bc_compile_expr(comp, node->as.array_expr.elements[i])) return false;
+            }
+            return bc_emit(comp, OP_ARRAY, (int32_t)count, 0) >= 0;
+        }
+
+        case NG_AST_EXPR_INDEX: {
+            if (!bc_compile_expr(comp, node->as.index_expr.target)) return false;
+            if (!bc_compile_expr(comp, node->as.index_expr.index)) return false;
+            return bc_emit(comp, OP_INDEX, 0, 0) >= 0;
+        }
+
+        case NG_AST_EXPR_TABLE_GET: {
+            if (!bc_compile_expr(comp, node->as.table_get.table)) return false;
+            int32_t fidx = bc_name_const(comp, node->as.table_get.field);
+            if (fidx < 0) return false;
+            return bc_emit(comp, OP_TABLE_GET, fidx, 0) >= 0;
+        }
+
+        case NG_AST_EXPR_CALL: {
+            NGAstNode* callee = node->as.call_expr.callee;
+            size_t arg_count = node->as.call_expr.arg_count;
+            bool member_call = callee && callee->type == NG_AST_EXPR_TABLE_GET;
+
+            if (member_call) {
+                /* avalia receptor uma unica vez; preserva receiver_table */
+                if (!bc_compile_expr(comp, callee->as.table_get.table)) return false;
+            } else {
+                if (!bc_compile_expr(comp, callee)) return false;
+            }
+
+            /* receiver precisa ficar abaixo dos args: reordena empilhando args depois */
+            for (size_t i = 0; i < arg_count; i++) {
+                if (!bc_compile_expr(comp, node->as.call_expr.args[i])) return false;
+            }
+
+            if (member_call) {
+                int32_t fidx = bc_name_const(comp, callee->as.table_get.field);
+                if (fidx < 0) return false;
+                return bc_emit(comp, OP_MEMBER_CALL, fidx, (int32_t)arg_count) >= 0;
+            }
+            return bc_emit(comp, OP_CALL, (int32_t)arg_count, 0) >= 0;
+        }
+
         default:
-            /* Chamadas, arrays, indices, tabelas e funcoes: fallback p/ AST. */
+            /* Funcoes, tabelas, etc.: fallback p/ AST. */
             comp->failed = true;
             return false;
     }
@@ -167,11 +267,43 @@ static bool bc_compile_stmt(NGBytecodeCompiler* comp, NGAstNode* node) {
         }
 
         case NG_AST_STMT_ASSIGN: {
-            if (!bc_compile_expr(comp, node->as.assign_stmt.value)) return false;
-            int32_t idx = bc_name_const(comp, node->as.assign_stmt.name);
+            const char* aname = node->as.assign_stmt.name;
+            NGAstNode* val = node->as.assign_stmt.value;
+            /* peephole: X = X + 1  ->  OP_INC_VAR X */
+            if (aname && val && val->type == NG_AST_EXPR_BINARY &&
+                val->as.binary_expr.op == NG_TOK_PLUS &&
+                val->as.binary_expr.left &&
+                val->as.binary_expr.left->type == NG_AST_EXPR_IDENTIFIER &&
+                val->as.binary_expr.left->as.id_expr.name &&
+                strcmp(val->as.binary_expr.left->as.id_expr.name, aname) == 0 &&
+                val->as.binary_expr.right &&
+                val->as.binary_expr.right->type == NG_AST_EXPR_LITERAL &&
+                val->as.binary_expr.right->as.literal_expr.value.type == NG_VAL_NUMBER &&
+                val->as.binary_expr.right->as.literal_expr.value.as.number == 1.0) {
+                int32_t idx = bc_name_const(comp, aname);
+                if (idx < 0) return false;
+                return bc_emit_name(comp, OP_INC_VAR, idx, aname) >= 0;
+            }
+            /* peephole: X = A + B (numerico) -> OP_ADD_VAR_VAR */
+            if (aname && val && val->type == NG_AST_EXPR_BINARY &&
+                val->as.binary_expr.op == NG_TOK_PLUS &&
+                val->as.binary_expr.left && val->as.binary_expr.left->type == NG_AST_EXPR_IDENTIFIER &&
+                val->as.binary_expr.left->as.id_expr.name &&
+                val->as.binary_expr.right && val->as.binary_expr.right->type == NG_AST_EXPR_IDENTIFIER &&
+                val->as.binary_expr.right->as.id_expr.name) {
+                int32_t didx = bc_name_const(comp, aname);
+                int32_t aidx = bc_name_const(comp, val->as.binary_expr.left->as.id_expr.name);
+                int32_t bidx = bc_name_const(comp, val->as.binary_expr.right->as.id_expr.name);
+                if (didx < 0 || aidx < 0 || bidx < 0) { comp->failed = true; return false; }
+                int64_t at = bc_emit(comp, OP_ADD_VAR_VAR, didx, aidx);
+                if (at < 0) return false;
+                comp->chunk->code[at].hash = (unsigned long)bidx;   /* srcB const idx */
+                return true;
+            }
+            if (!bc_compile_expr(comp, val)) return false;
+            int32_t idx = bc_name_const(comp, aname);
             if (idx < 0) return false;
-            return bc_emit_name(comp, OP_STORE_VAR, idx,
-                                node->as.assign_stmt.name) >= 0;
+            return bc_emit_name(comp, OP_STORE_VAR, idx, aname) >= 0;
         }
 
         case NG_AST_STMT_IF: {
@@ -210,8 +342,37 @@ static bool bc_compile_stmt(NGBytecodeCompiler* comp, NGAstNode* node) {
             return true;
         }
 
+        case NG_AST_STMT_IMPORT: {
+            int32_t midx = bc_name_const(comp, node->as.import_stmt.module_name);
+            if (midx < 0) return false;
+            return bc_emit(comp, OP_IMPORT, midx, 0) >= 0;
+        }
+
+        case NG_AST_STMT_LOOP: {
+            /* Loop var in iteravel [ body ]
+               OP_LOOP_BEGIN var ; body ; OP_LOOP_END body_start end */
+            int32_t vidx = bc_name_const(comp, node->as.loop_stmt.var_name);
+            if (vidx < 0) return false;
+
+            if (!bc_compile_expr(comp, node->as.loop_stmt.iterable)) return false;
+
+            int64_t begin = bc_emit(comp, OP_LOOP_BEGIN, vidx, 0);
+            if (begin < 0) return false;
+
+            int32_t body_start = (int32_t)comp->chunk->count;
+            if (!bc_compile_stmt(comp, node->as.loop_stmt.body)) return false;
+
+            int64_t end = bc_emit(comp, OP_LOOP_END, body_start, 0);
+            if (end < 0) return false;
+
+            /* OP_LOOP_BEGIN.aux -> fim; OP_LOOP_END.aux -> fim */
+            comp->chunk->code[begin].aux = (int32_t)comp->chunk->count;
+            comp->chunk->code[end].aux = (int32_t)comp->chunk->count;
+            return true;
+        }
+
         default:
-            /* Loop, funcoes, imports, tabelas, G, etc.: fallback p/ AST. */
+            /* Funcoes, tabelas, G, etc.: fallback p/ AST. */
             comp->failed = true;
             return false;
     }
@@ -335,6 +496,108 @@ static inline bool bc_cache_hit(const NGInstruction* ins, NGInterpreter* interp)
            ins->cache_epoch == interp->env_epoch;
 }
 
+#define BC_LOOP_MAX 64
+
+typedef struct BCLoopFrame {
+    NGValue collection;  /* owned */
+    size_t length;
+    size_t index;        /* proximo a processar (1-based ja setou 0) */
+    char* var_name;      /* owned */
+    NGValue saved_value; /* owned */
+    bool had_previous;
+} BCLoopFrame;
+
+static bool bc_is_array(const NGValue* v) {
+    if (!v || v->type != NG_VAL_TABLE || !v->as.table) return false;
+    NGValue flag;
+    return ng_table_get(v->as.table, "_is_array", &flag) &&
+           flag.type == NG_VAL_BOOL && flag.as.boolean;
+}
+
+/* Igual a NG_AST_EXPR_INDEX. */
+static NGValue bc_index_get(const NGValue* target, const NGValue* index) {
+    NGValue result = ng_val_null();
+    if (target->type == NG_VAL_TABLE && target->as.table) {
+        if (index->type == NG_VAL_NUMBER) {
+            char key[32];
+            NGValue field;
+            if (ng_table_get(target->as.table,
+                             ng_index_key((long long)index->as.number, key, sizeof(key)),
+                             &field)) {
+                result = ng_val_clone(&field);
+            }
+        } else if (index->type == NG_VAL_STRING && index->as.string) {
+            NGValue field;
+            if (ng_table_get(target->as.table, index->as.string, &field)) {
+                result = ng_val_clone(&field);
+            }
+        }
+    } else if (target->type == NG_VAL_STRING && target->as.string &&
+               index->type == NG_VAL_NUMBER) {
+        long long idx = (long long)index->as.number;
+        size_t len = strlen(target->as.string);
+        if (idx >= 0 && (size_t)idx < len) {
+            char ch[2] = { target->as.string[idx], '\0' };
+            result = ng_val_string(ch);
+        }
+    }
+    return result;
+}
+
+/* Seta var_name = elemento i do array; invalida caches se criou. */
+static void bc_loop_set_var(NGInterpreter* interp, BCLoopFrame* f, size_t i) {
+    char key[32];
+    NGValue item = ng_val_null();
+    if (!ng_table_get(f->collection.as.table, ng_index_key((long long)i, key, sizeof(key)), &item)) {
+        item = ng_val_null();
+    }
+    bool created = false;
+    ng_env_set_ex(interp->current_env, f->var_name, ng_val_clone(&item), NULL, &created);
+    if (created) interp->env_epoch++;
+}
+
+static void bc_loop_restore(NGInterpreter* interp, BCLoopFrame* f) {
+    if (f->had_previous) {
+        ng_env_set(interp->current_env, f->var_name, f->saved_value);
+        f->saved_value = ng_val_null();
+        interp->env_epoch++;
+    } else {
+        ng_env_unset(interp->current_env, f->var_name);
+        interp->env_epoch++;
+    }
+}
+
+/* Chamada de funcao: nativa, NG ou tabela chamavel. */
+static NGValue bc_call(NGInterpreter* interp, const NGValue* callee,
+                       NGValue* args, size_t arg_count) {
+    NGValue result = ng_val_null();
+    bool called = false;
+    NGTable* prev_receiver = interp->receiver_table;
+
+    if (callee->type == NG_VAL_TABLE && callee->as.table) {
+        NGValue call_method;
+        if (ng_table_get(callee->as.table, "__call", &call_method) ||
+            ng_table_get(callee->as.table, "novo", &call_method) ||
+            ng_table_get(callee->as.table, "Novo", &call_method)) {
+            interp->receiver_table = callee->as.table;
+            result = ng_interp_call_func(interp, &call_method, args, arg_count);
+            called = true;
+        }
+    }
+    if (!called && (callee->type == NG_VAL_NATIVE_FUNC || callee->type == NG_VAL_FUNCTION)) {
+        result = ng_interp_call_func(interp, callee, args, arg_count);
+        called = true;
+    }
+    if (!called) {
+        ng_error_print(NG_ERR_UNDEFINED_FUNC, "Funcao Nao Encontrada",
+                       interp->current_file, 0, 0,
+                       "Tentativa de chamar um identificador que nao e uma funcao valida.",
+                       "Verifique o nome da funcao.");
+    }
+    interp->receiver_table = prev_receiver;
+    return result;
+}
+
 NGValue ng_bytecode_run(NGInterpreter* interp, NGBytecodeChunk* chunk) {
     if (!interp || !chunk) return ng_val_null();
 
@@ -342,6 +605,9 @@ NGValue ng_bytecode_run(NGInterpreter* interp, NGBytecodeChunk* chunk) {
     size_t sp = 0;
     size_t pc = 0;
     bool ok = true;
+
+    BCLoopFrame lstack[BC_LOOP_MAX];
+    size_t lsp = 0;
 
     while (pc < chunk->count) {
         NGInstruction* ins = &chunk->code[pc++];
@@ -433,6 +699,55 @@ NGValue ng_bytecode_run(NGInterpreter* interp, NGBytecodeChunk* chunk) {
                 stack[sp++] = res;
                 break;
             }
+            case OP_INC_VAR: {
+                const char* name = chunk->constants[ins->arg].as.string;
+                NGEntry* e = NULL;
+                if (bc_cache_hit(ins, interp)) {
+                    e = (NGEntry*)ins->cache_entry;
+                } else {
+                    e = ng_env_find_hashed(interp->current_env, name, ins->hash);
+                }
+                if (e && e->value.type == NG_VAL_NUMBER) {
+                    e->value.as.number += 1.0;
+                    ins->cache_entry = e;
+                    ins->cache_interp = interp;
+                    ins->cache_epoch = interp->env_epoch;
+                } else if (e) {
+                    NGValue one = ng_val_number(1.0);
+                    NGValue res = bc_binary(OP_ADD, &e->value, &one);
+                    ng_val_free(&e->value);
+                    e->value = res;
+                    ins->cache_entry = e;
+                    ins->cache_interp = interp;
+                    ins->cache_epoch = interp->env_epoch;
+                } else {
+                    bool created = false;
+                    ng_env_set_ex(interp->current_env, name, ng_val_number(1.0), &e, &created);
+                    if (created) interp->env_epoch++;
+                    ins->cache_entry = e;
+                    ins->cache_interp = interp;
+                    ins->cache_epoch = interp->env_epoch;
+                }
+                break;
+            }
+            case OP_ADD_VAR_VAR: {
+                int32_t didx = ins->arg, aidx = ins->aux, bidx = (int32_t)ins->hash;
+                if (didx < 0 || aidx < 0 || bidx < 0 ||
+                    (size_t)didx >= chunk->const_count || (size_t)aidx >= chunk->const_count ||
+                    (size_t)bidx >= chunk->const_count) break;
+                const char* dname = chunk->constants[didx].as.string;
+                const char* aname = chunk->constants[aidx].as.string;
+                const char* bname = chunk->constants[bidx].as.string;
+                NGEntry* ed = ng_env_find_hashed(interp->current_env, dname, ng_hash_str(dname));
+                NGEntry* ea = ng_env_find_hashed(interp->current_env, aname, ng_hash_str(aname));
+                NGEntry* eb = ng_env_find_hashed(interp->current_env, bname, ng_hash_str(bname));
+                if (ea && eb && ea->value.type == NG_VAL_NUMBER && eb->value.type == NG_VAL_NUMBER) {
+                    double r = ea->value.as.number + eb->value.as.number;
+                    if (ed) { ng_val_free(&ed->value); ed->value = ng_val_number(r); }
+                    else { bool created=false; ng_env_set_ex(interp->current_env, dname, ng_val_number(r), &ed, &created); if (created) interp->env_epoch++; }
+                }
+                break;
+            }
             case OP_JUMP:
                 pc = (size_t)ins->arg;
                 break;
@@ -458,9 +773,158 @@ NGValue ng_bytecode_run(NGInterpreter* interp, NGBytecodeChunk* chunk) {
             }
             case OP_HALT:
                 goto done;
-            case OP_CALL:
+
+            case OP_IMPORT: {
+                const char* mod = chunk->constants[ins->arg].as.string;
+                (void)ng_module_load_into_env(mod, interp);
+                interp->env_epoch++;
+                break;
+            }
+
+            case OP_ARRAY: {
+                int32_t n = ins->arg;
+                if (n < 0 || sp < (size_t)n) { ok = false; goto done; }
+                NGTable* array = ng_table_new(n > 0 ? (size_t)n : 8);
+                ng_table_set(array, "_is_array", ng_val_bool(true));
+                /* elementos empilhados em ordem; popped reverso */
+                NGValue* elems = (NGValue*)malloc(sizeof(NGValue) * (n > 0 ? (size_t)n : 1));
+                if (!elems) { ok = false; goto done; }
+                for (int32_t k = n - 1; k >= 0; k--) {
+                    elems[k] = stack[--sp];   /* transfere propriedade */
+                }
+                for (int32_t k = 0; k < n; k++) {
+                    char key[32];
+                    ng_table_set(array, ng_index_key(k, key, sizeof(key)), elems[k]);
+                }
+                free(elems);
+                ng_table_set(array, "length", ng_val_number((double)n));
+                if (sp >= BC_STACK_MAX) { ok = false; goto done; }
+                stack[sp++] = ng_val_table(array);
+                break;
+            }
+
+            case OP_INDEX: {
+                if (sp < 2) { ok = false; goto done; }
+                NGValue index = stack[--sp];
+                NGValue target = stack[--sp];
+                NGValue res = bc_index_get(&target, &index);
+                ng_val_free(&target);
+                ng_val_free(&index);
+                stack[sp++] = res;
+                break;
+            }
+
+            case OP_TABLE_GET: {
+                if (sp == 0) { ok = false; goto done; }
+                NGValue tbl = stack[--sp];
+                NGValue res = ng_val_null();
+                const char* field = chunk->constants[ins->arg].as.string;
+                if (tbl.type == NG_VAL_TABLE && tbl.as.table) {
+                    NGValue fv;
+                    if (ng_table_get(tbl.as.table, field, &fv)) res = ng_val_clone(&fv);
+                }
+                ng_val_free(&tbl);
+                stack[sp++] = res;
+                break;
+            }
+
+            case OP_CALL: {
+                int32_t argc = ins->arg;
+                if (argc < 0 || sp < (size_t)argc + 1) { ok = false; goto done; }
+                NGValue* args = (NGValue*)malloc(sizeof(NGValue) * (argc > 0 ? (size_t)argc : 1));
+                if (!args) { ok = false; goto done; }
+                for (int32_t k = argc - 1; k >= 0; k--) args[k] = stack[--sp];
+                NGValue callee = stack[--sp];
+                NGValue res = bc_call(interp, &callee, args, (size_t)argc);
+                ng_val_free(&callee);
+                for (int32_t k = 0; k < argc; k++) ng_val_free(&args[k]);
+                free(args);
+                stack[sp++] = res;
+                break;
+            }
+
+            case OP_MEMBER_CALL: {
+                int32_t argc = ins->aux;
+                if (argc < 0 || sp < (size_t)argc + 1) { ok = false; goto done; }
+                const char* field = chunk->constants[ins->arg].as.string;
+                NGValue* args = (NGValue*)malloc(sizeof(NGValue) * (argc > 0 ? (size_t)argc : 1));
+                if (!args) { ok = false; goto done; }
+                for (int32_t k = argc - 1; k >= 0; k--) args[k] = stack[--sp];
+                NGValue receiver = stack[--sp];
+                NGValue callee = ng_val_null();
+                NGTable* prev_receiver = interp->receiver_table;
+                if (receiver.type == NG_VAL_TABLE && receiver.as.table) {
+                    interp->receiver_table = receiver.as.table;
+                    NGValue fv;
+                    if (ng_table_get(receiver.as.table, field, &fv)) callee = ng_val_clone(&fv);
+                }
+                NGValue res = bc_call(interp, &callee, args, (size_t)argc);
+                interp->receiver_table = prev_receiver;
+                ng_val_free(&callee);
+                ng_val_free(&receiver);
+                for (int32_t k = 0; k < argc; k++) ng_val_free(&args[k]);
+                free(args);
+                stack[sp++] = res;
+                break;
+            }
+
+            case OP_LOOP_BEGIN: {
+                if (sp == 0) { ok = false; goto done; }
+                NGValue collection = stack[--sp];
+                const char* var_name = chunk->constants[ins->arg].as.string;
+                int32_t end = ins->aux;
+                if (!bc_is_array(&collection)) {
+                    ng_error_print(NG_ERR_TYPE_MISMATCH, "Colecao Invalida no Loop",
+                                   interp->current_file, 0, 0,
+                                   "O comando 'Loop' espera uma lista/criacao de colecao com '[' e ']'.",
+                                   "Use uma lista, por exemplo: Nomes = [\"Ana\", \"Joao\"].");
+                    ng_val_free(&collection);
+                    pc = (size_t)end;
+                    break;
+                }
+                if (lsp >= BC_LOOP_MAX) { ng_val_free(&collection); ok = false; goto done; }
+                BCLoopFrame* f = &lstack[lsp++];
+                f->collection = collection;     /* owned */
+                f->length = ng_array_length(&collection);
+                f->index = 0;
+                f->var_name = strdup(var_name);
+                NGValue prev = ng_val_null();
+                f->had_previous = ng_env_get(interp->current_env, var_name, &prev);
+                f->saved_value = f->had_previous ? ng_val_clone(&prev) : ng_val_null();
+                if (f->length == 0) {
+                    bc_loop_restore(interp, f);
+                    ng_val_free(&f->collection);
+                    free(f->var_name);
+                    ng_val_free(&f->saved_value);
+                    lsp--;
+                    pc = (size_t)end;
+                    break;
+                }
+                bc_loop_set_var(interp, f, 0);
+                break;
+            }
+
+            case OP_LOOP_END: {
+                if (lsp == 0) { ok = false; goto done; }
+                BCLoopFrame* f = &lstack[lsp - 1];
+                f->index++;
+                if (f->index < f->length) {
+                    bc_loop_set_var(interp, f, f->index);
+                    pc = (size_t)ins->arg;   /* body_start */
+                } else {
+                    int32_t end = ins->aux;
+                    bc_loop_restore(interp, f);
+                    ng_val_free(&f->collection);
+                    free(f->var_name);
+                    ng_val_free(&f->saved_value);
+                    lsp--;
+                    pc = (size_t)end;
+                }
+                break;
+            }
+
             case OP_RETURN:
-                /* Reservados. O compilador atual nunca os emite. */
+                /* reservado */
                 ok = false;
                 goto done;
             default:
@@ -471,6 +935,12 @@ NGValue ng_bytecode_run(NGInterpreter* interp, NGBytecodeChunk* chunk) {
 
 done:
     while (sp > 0) ng_val_free(&stack[--sp]);
+    while (lsp > 0) {
+        lsp--;
+        ng_val_free(&lstack[lsp].collection);
+        free(lstack[lsp].var_name);
+        ng_val_free(&lstack[lsp].saved_value);
+    }
     (void)ok;
     return ng_val_null();
 }

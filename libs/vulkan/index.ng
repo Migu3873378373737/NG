@@ -2,52 +2,30 @@
 # ----------------------------------------------------------------------------
 # Suporte a Vulkan para o NG-Graphics (Nexus Core) — motor 2D + 3D.
 #
-# O nucleo grafico da NG ja e 2D+3D por software (CPU). Esta biblioteca padrao
-# RESERVA o backend "vulkan" e expoe a API 3D sob o nome Vulkan.*
-#
-# Um modulo nativo / biblioteca padrao nativa (C) pode registrar um backend
-# Vulkan acelerado em C:
-#
-#     #include "ng_nexus.h"
-#     static NGNexusBackend meu_vulkan = {
-#         .nome = "vulkan", .disponivel = ..., .abrir = ...,
-#         .fechar = ..., .presentar = ..., .pump = ..., .titulo = ...
-#     };
-#     ng_nexus_backend_registrar(&meu_vulkan);   /* ver include/ng_nexus.h */
-#
-# Enquanto nenhum backend "vulkan" nativo estiver registrado, Inicializar()
-# cai (com honestidade) para o renderizador CPU/terminal do Nexus Core — a
-# geometria 3D e a API continuam iguais. Ver NG-GRAPHICS.md secao 3D/Vulkan.
+# O nucleo grafico da NG (Nexus Core) renderiza 2D+3D com o renderizador
+# Vulkan embutido (src/nexus/ng_nexus_gpu_vulkan.c, via loader em runtime);
+# sem loader/dispositivo Vulkan, o motor cai (com honestidade) para o
+# renderizador CPU — a geometria 3D e a API continuam iguais. Esta biblioteca
+# expoe a API 3D sob o nome Vulkan.*. Ver NG-GRAPHICS.md secao 3D/Vulkan.
 # ----------------------------------------------------------------------------
 Importar @graphics
 
 Vulkan = []
 
-# Ha um backend "vulkan" registrado neste processo?
+# O renderizador Vulkan esta ativo neste processo? (apos Abrir)
 Função Vulkan_Disponivel() [
-    Y = Graphics.BackendDisponivel("vulkan")
+    Y = Graphics.Renderizador() == "vulkan"
 ]
 
-# Inicializa janela + modo 3D usando backend Vulkan; cai para CPU se ausente.
-# Devolve verdadeiro se o backend Vulkan acelerado foi usado.
+# Inicializa janela + modo 3D usando o renderizador Vulkan; cai para CPU
+# (com honestidade) se loader/dispositivo Vulkan estiverem indisponiveis.
+# Devolve verdadeiro se o renderizador Vulkan acelerado foi usado.
 Função Vulkan_Inicializar(l, a, titulo) [
-    Y = false
-    Se Graphics.BackendDisponivel("vulkan") [
-        Graphics.UsarBackend("vulkan")
-        Graphics.Configurar(l, a, titulo, "cpu")
-        Se Graphics.Abrir() [
-            Graphics.Modo3D(true)
-            Y = true
-        ]
-    ]
-    Se Y == false [
-        # sem backend Vulkan registrado: CPU (renderizador por software)
-        Graphics.UsarBackend("")
-        Graphics.Configurar(l, a, titulo, "cpu")
-        Graphics.Abrir()
-        Graphics.Modo3D(true)
-        Y = false
-    ]
+    Graphics.UsarBackend("")
+    Graphics.Configurar(l, a, titulo, "vulkan")
+    Graphics.Abrir()
+    Graphics.Modo3D(true)
+    Y = Graphics.Renderizador() == "vulkan"
 ]
 
 # Camera 3D: posicao (px,py,pz), alvo (ax,ay,az), cima = +y.

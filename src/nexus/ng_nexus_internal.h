@@ -26,6 +26,7 @@
 #define NG_NEXUS_ERRO_MAX 256
 #define NG_NEXUS_MAX_TECLAS 512
 #define NG_NEXUS_MAX_BACKENDS_EXT 32
+#define NG_NEXUS_MAX_SOMBRA_DESENHOS 64
 
 typedef struct NGNexusTextura {
     int id;                 /* 0 = slot livre */
@@ -53,8 +54,56 @@ void ng_nexus_trava_unlock(NGNexusMutex* m);
 void ng_nexus_mutex_destroy(NGNexusMutex* m);
 
 typedef struct NGNexusCtx NGNexusCtx;
+
+/* Luz local do rasterizador 3D (ponto ou spot). */
+typedef struct {
+    int tipo;                 /* 0 = ponto, 1 = spot */
+    NGNexusVec3 pos;
+    NGNexusVec3 dir;          /* spot: direcao para onde aponta (normalizada) */
+    NGNexusCor cor;
+    float intensidade;
+    float alcance;
+    float cos_interno;        /* spot: cosseno do cone interno */
+    float cos_externo;        /* spot: cosseno do cone externo */
+} NGNexusLuzLocal;
+
+/* Mapa de sombra (depth buffer por luz). */
+typedef struct {
+    float* depth;             /* w*h floats (ndc/depth linear); NULL = livre */
+    int l, a;                 /* largura x altura em pixels */
+    int valido;               /* 1 = profundidade preenchida e em uso */
+} NGNexusSombraMapa;
+
+/* Configuracao de uma luz para sombras (camera do mapa). */
+typedef struct {
+    NGNexusVec3 eye;          /* posicao da camera do mapa */
+    NGNexusVec3 center;       /* alvo do mapa */
+    float hw, hh;             /* half-extent do mapa (camera ortografica) */
+    NGNexusMat4 view;         /* view (look_at) */
+    NGNexusMat4 proj;         /* projecao (ortografica) */
+    NGNexusSombraMapa mapa;  /* depth buffer do mapa */
+} NGNexusSombraLuz;
+
+/* Snapshot de estado de quadro (push/pop para UI e passadas). */
+typedef struct {
+    int clip_x, clip_y, clip_l, clip_a;
+    float cam_x, cam_y, cam_zoom;
+    bool modo3d, culling3d;
+    NGNexusMat4 proj3d, view3d;
+    NGNexusVec3 cam_eye3d;
+    float perto3d;
+    bool proj3d_auto;
+    float proj3d_fov, proj3d_longe;
+} NGNexusEstadoSalvo;
+#define NG_NEXUS_ESTADO_PILHA 8
+
+/* Desenho 3D pendente (para render do mapa de sombra). */
+typedef struct {
+    int malha;
+    NGNexusMat4 modelo;
+} NGNexusDesenhoSombra;
 /* NGNexusBackend agora e publico (ng_nexus.h) — bibliotecas padrao externas
-   podem registrar backends (OpenGL/Vulkan...) com ng_nexus_backend_registrar. */
+   podem registrar backends (Vulkan...) com ng_nexus_backend_registrar. */
 
 struct NGNexusCtx {
     NGNexusMutex trava;                /* recursiva: API publica e reentrante */
@@ -67,7 +116,7 @@ struct NGNexusCtx {
 
     const NGNexusBackend* backend;      /* backend ativo */
     void* backend_dados;                /* estado por instancia (do proprio backend) */
-    NGNexusRenderizador renderizador;   /* escolhido apos deteccao ("gpu" -> "cpu") */
+    NGNexusRenderizador renderizador;   /* escolhido apos deteccao ("vulkan" -> "cpu") */
     bool aviso_gpu;                     /* pedido de GPU caiu para CPU */
 
     /* Superficie de renderizacao (CPU). */
@@ -78,14 +127,29 @@ struct NGNexusCtx {
     int clip_x, clip_y, clip_l, clip_a;
     float cam_x, cam_y, cam_zoom;
 
+    /* Pedido de redimensionamento vindo do backend (0 = nenhum). */
+    int req_l, req_a;
+
+    /* Pilha de estado (clip/camera/3D) para UI e passadas. */
+    NGNexusEstadoSalvo estado_pilha[NG_NEXUS_ESTADO_PILHA];
+    int estado_pilha_n;
+
     /* ---- Base 3D ---- */
     bool modo3d;
     NGNexusMat4 proj3d;                /* projecao (perspectiva/orto) */
     NGNexusMat4 view3d;                /* view (camera) */
+    NGNexusVec3 cam_eye3d;             /* posicao da camera em espaco de mundo */
     float perto3d;                     /* plano perto (clip near) */
+    bool proj3d_auto;                  /* aspecto acompanha a superficie */
+    float proj3d_fov, proj3d_longe;     /* parametros para recompor a auto */
     NGNexusVec3 luz_dir;               /* direcao da luz direcional (mundo) */
+    bool sombra3d;                     /* sombra simples no chao (Y=0) */
     NGNexusCor luz_cor;
+    float luz_intensidade;            /* intensidade do sol (direcional), 0..~8 */
     NGNexusCor ambiente3d;
+    float ambiente_intensidade;       /* intensidade ambiental global, 0..~8 */
+    NGNexusLuzLocal luzes[NG_NEXUS_MAX_LUZES]; /* luzes locais (ponto/spot) */
+    int n_luzes;
     bool culling3d;
     float* zbuf;                       /* buffer de profundidade (fb_l*fb_a) */
     int zbuf_l, zbuf_a;
@@ -93,12 +157,23 @@ struct NGNexusCtx {
     int malhas_cap;
     int malhas_uso;
 
+    /* ---- Editor 3D: sombras por mapa (shadow mapping) + gizmo ---- */
+    NGNexusSombraLuz sombra_sol;       /* mapa/luz solar */
+    NGNexusSombraLuz sombra_luz[NG_NEXUS_MAX_LUZES]; /* mapas das luzes locais */
+    int sombra_n_desenhos;             /* desenhos registrados (render do mapa) */
+    NGNexusDesenhoSombra sombra_desenhos[NG_NEXUS_MAX_SOMBRA_DESENHOS];
+    int gizmo_modo;                    /* 0=none 1=move 2=rotate 3=scale */
+    NGNexusVec3 gizmo_piv;
+    float gizmo_tamanho;
+    NGNexusCor gizmo_cor;
+
     /* Entrada. */
     NGNexusEvento fila[NG_NEXUS_FILA_EVENTOS];
     int fila_head, fila_count;
     bool teclas[NG_NEXUS_MAX_TECLAS];
     int mouse_x, mouse_y;
     bool mouse_esq, mouse_meio, mouse_dir;
+    int roda;                          /* acumulado da roda do mouse */
     bool fechamento_solicitado;
 
     /* Recursos. */
@@ -130,6 +205,11 @@ void ng_nexus_definir_erro_fmt(NGNexusCtx* ctx, const char* fmt, ...);
 /* Nucleo: reserva/realoca a superficie de renderizacao. */
 bool ng_nexus_alocar_superficie(NGNexusCtx* ctx, int l, int a);
 void ng_nexus_liberar_superficie(NGNexusCtx* ctx);
+/* Aplica um pedido de redimensionamento do backend (superficie/zbuf/clip/projecao). */
+void ng_nexus_aplicar_redimensionamento(NGNexusCtx* ctx);
+/* Push/pop do estado de quadro (recorte, camera 2D, modo 3D e projecao/camera 3D). */
+bool ng_nexus_estado_salvar(void);
+bool ng_nexus_estado_restaurar(void);
 
 /* Renderizador (CPU). */
 void ng_nexus_render_reset(NGNexusCtx* ctx);          /* clip total + camera padrao */
@@ -183,12 +263,30 @@ void ng_nexus_shutdown_seguro(void);
 /* Nome forcado pela API ng_nexus_backend_definir (menor precedencia que env). */
 const char* ng_nexus_backend_forcado_api(void);
 
-/* ---- GPU renderer (ng_nexus_gpu_gles.c) ---- */
+/* ---- GPU renderer Vulkan (ng_nexus_gpu_vulkan.c) ---- */
+bool ng_vk_init(int w, int h);
+bool ng_vk_ready(void);
+void ng_vk_shutdown(void);
+bool ng_vk_process(const uint32_t* src, int w, int h, uint32_t* dst);
+const char* ng_vk_info(void);
+
+/* ---- GPU renderer OpenGL ES (ng_nexus_gpu_gles.c) ---- */
 bool ng_gpu_init(int w, int h);
 bool ng_gpu_ready(void);
 void ng_gpu_shutdown(void);
 bool ng_gpu_process(const uint32_t* src, int w, int h, uint32_t* dst);
 const char* ng_gpu_info(void);
+
+/* Interface fina de renderer GPU (Vulkan/OpenGL): despacho unico do nucleo
+   (abrir/atualizar/encerrar/info), sem duplicar logica de cena/UI. */
+typedef struct NGNexusGpuOps {
+    bool (*iniciar)(int, int);
+    bool (*processar)(const uint32_t*, int, int, uint32_t*);
+    void (*encerrar)(void);
+    bool (*pronto)(void);
+    const char* (*info)(void);
+} NGNexusGpuOps;
+const NGNexusGpuOps* ng_rend_ops(NGNexusRenderizador r);
 
 /* ---- 3D interno (ng_nexus_3d.c) ---- */
 struct NGNexusMalha3D;
@@ -197,5 +295,12 @@ void ng_nexus_3d_liberar(NGNexusCtx* ctx);         /* libera malhas + zbuf */
 bool ng_nexus_3d_alocar_zbuf(NGNexusCtx* ctx, int l, int a);
 void ng_nexus_3d_liberar_zbuf(NGNexusCtx* ctx);
 void ng_nexus_3d_limpar_profundidade_ctx(NGNexusCtx* ctx);
+
+/* Iluminacao do editor (WorldEnvironment / Sol / Ambiente intensidade). */
+bool ng_nexus_luz_sol3d(NGNexusVec3 direcao, NGNexusCor cor, float intensidade);
+bool ng_nexus_ambiente3d_intensidade(NGNexusCor cor, float intensidade);
+bool ng_nexus_sombra3d_qualidade(int resolucao);
+void ng_nexus_sombra_frame(NGNexusCtx* ctx);
+bool ng_nexus_gizmo3d(NGNexusGizmoModo modo, NGNexusVec3 piv, float tamanho, NGNexusCor cor);
 
 #endif /* NG_NEXUS_INTERNAL_H */

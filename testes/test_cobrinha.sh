@@ -2,7 +2,7 @@
 # Teste do JOGO DA COBRINHA (Nokia) em NG-Graphics com aceleracao GPU.
 #
 # Headless (backend null, sem teclado): valida que o jogo executa,
-# usa renderizador "gpu" (com fallback honesto para "cpu"), renderiza
+# usa renderizador "vulkan" (com fallback honesto para "cpu"), renderiza
 # e termina sem erros. Uso: bash testes/test_cobrinha.sh [binario]
 set -u
 
@@ -20,11 +20,11 @@ RUNBIN="$TMP/ng"; cp "$BIN" "$RUNBIN" 2>/dev/null || { echo "FALHOU: copia"; exi
 OUT="$(NG_NEXUS_BACKEND=null NG_NEXUS_MAX_QUADROS=24 "$BIN" exemplos/jogo_cobrinha.ng 2>&1)" \
     || { echo "FALHOU: jogo nao executou: $OUT"; exit 1; }
 
-# GPU pedida; renderizador reporta gpu OU cpu honestamente
-if ! printf '%s' "$OUT" | grep -qxE "gpu|cpu"; then
+# Vulkan pedido; renderizador reporta vulkan OU cpu honestamente
+if ! printf '%s' "$OUT" | grep -qxE "vulkan|cpu"; then
     echo "FALHOU: renderizador nao reportado"; echo "$OUT"; exit 1
 fi
-printf '%s' "$OUT" | grep -qx "gpu" && echo "GPU ativa" || echo "CPU (fallback honesto)"
+printf '%s' "$OUT" | grep -qx "vulkan" && echo "Vulkan ativo" || echo "CPU (fallback honesto)"
 
 # completou (mensagem final)
 printf '%s' "$OUT" | grep -q "Pontos finais" || { echo "FALHOU: nao completou"; echo "$OUT"; exit 1; }

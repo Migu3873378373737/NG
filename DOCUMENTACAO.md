@@ -4,7 +4,10 @@
 > interpretador nativo escrito em **C puro (padrão ISO C11)**, AST modular e CLI
 > próprio.
 
-**Versão atual do engine:** `NG Language Engine v4.0 (C11 Native Runtime)`
+**Versão atual do engine:** `NG Language Engine v4.1 (C11 Native Runtime)`
+
+> 🎬 **Editor 3D**: [`EDITOR.md`](EDITOR.md) · atalhos em
+> [`ATALHOS_EDITOR.md`](ATALHOS_EDITOR.md).
 
 ---
 
@@ -33,8 +36,9 @@
 16. [Exemplos completos](#16-exemplos-completos)
 17. [Perguntas frequentes](#17-perguntas-frequentes)
 18. [NG-Graphics (Nexus Core) — motor gráfico](#18-ng-graphics-nexus-core--motor-gráfico)
-19. [O que mudou na versão 4.0](#19-o-que-mudou-na-versão-40)
-20. [Licença](#20-licença)
+19. [O que mudou na versão 4.1](#19-o-que-mudou-na-versão-41)
+20. [Editor 3D (`editor.ng`)](#20-editor-3d-editorng)
+21. [Licença](#21-licença)
 
 ---
 
@@ -650,7 +654,7 @@ Print Dobro.valor
 | `NG-401`–`NG-405` | Erros SQLite (conexão, query, parâmetro, vazio, módulo) |
 | `NG-406` | Erro JSON |
 | `NG-407` | Diagnóstico |
-| `NG-601` | Erro NG-Graphics (Nexus Core) |
+| `NG-701` | Erro fatal (NG-Graphics / Nexus Core) |
 
 Formato padrão:
 
@@ -673,7 +677,7 @@ Sugestão:
 ## 12. REPL interativo
 
 ```text
-NG v4.0
+NG v4.1
 REPL interativo. Digite 'sair' ou Ctrl+D para encerrar.
 > Nome = "Miguel"
 > Funcao Saudacao(N) [
@@ -723,7 +727,7 @@ ng dynamicv diagnostico
 
 - `ng executar arquivo.ng --subinterpreter` / `--no-subinterpreter` (padrão).
 
-### 13.4 Bytecode e JIT — padrões da versão 4.0
+### 13.4 Bytecode e JIT — padrões da versão 4.1
 
 | Recurso | Padrão | Como alternar |
 |---|---|---|
@@ -733,9 +737,12 @@ ng dynamicv diagnostico
 
 - Subconjunto do bytecode: `Print`, `Y`, atribuição, `Se/Senao`, `Enquanto`,
   variáveis, literais, aritmética (`+ - * / %`) e comparações
-  (`== != < <= > >=`), além de concatenação de strings.
-- Fora do subconjunto (funções, `Loop`, `Importar`, arrays, índices, tabelas,
-  `G`): **fallback silencioso** para a AST — nada quebra.
+  (`== != < <= > >=`), concatenação de strings, **`Importar`, arrays,
+  índices, acesso a campos de tabela, chamadas de método, `Loop`,
+  incremento (`x = x + 1`) e soma de variáveis**.
+- Ainda caem no **fallback silencioso** para a AST construções fora do
+  subconjunto (por exemplo funções definidas pelo usuário e `G`) — nada
+  quebra.
 - Teste de equivalência: `bash testes/test_bytecode.sh ng` (compara AST ×
   bytecode e confirma que a VM executou de verdade).
 
@@ -764,7 +771,7 @@ Scripts auxiliares em `testes/*.sh`.
 Build otimizado: `-Os -flto`, seções separadas, `--gc-sections`, strip,
 remoção de tabelas unwind.
 
-Otimizações de runtime acumuladas até a 4.0:
+Otimizações de runtime acumuladas até a 4.1:
 
 - **Strings com refcount** no cabeçalho (menos cópias e liberações);
 - **inline cache de variáveis** no interpretador de AST e na VM de bytecode
@@ -882,9 +889,9 @@ Dynamic V, é exposto ao programador pelo módulo nativo `Graphics` (`Importar @
 
 ---
 
-## 19. O que mudou na versão 4.0
+## 19. O que mudou na versão 4.1
 
-A versão 4.0 consolida o trabalho recente do projeto. Esta seção serve como
+A versão 4.1 consolida o trabalho recente do projeto. Esta seção serve como
 changelog público resumido.
 
 ### 19.1 Execução
@@ -894,19 +901,37 @@ changelog público resumido.
   (`ng_bytecode_run`), com pilha de valores, pool de constantes e inline cache
   de variáveis. O interpretador de AST permanece como fallback seguro e pode
   ser forçado com `NG_USE_BYTECODE=0`.
+- **Cobertura do bytecode ampliada.** Novos opcodes cobrem `Importar`, arrays,
+  índices, campos de tabela, chamadas de método, `Loop`, incremento e soma de
+  variáveis, reduzindo o número de fallbacks.
 - **JIT desligado por padrão.** O JIT nativo continua disponível, mas não é
   ativado automaticamente (`NG_JIT_FORCE=1` liga; `NG_JIT_DEBUG=1` mostra o
   status).
 - **Nada foi removido.** O caminho antigo (AST) e o JIT continuam no código.
 
-### 19.2 Desempenho
+### 19.2 Editor 3D
+
+- Novo aplicativo **`editor.ng`**, escrito em NG puro, usando o Nexus Core.
+- Viewport 3D, câmera orbital, outliner, inspector, toolbar e timeline.
+- Criação de cubo, esfera, cilindro, plano, retângulo e luzes (ponto, sol e
+  spot).
+- Transformações G/R/S, gizmo de eixos e alças de arrasto.
+- Modo de edição de malha: vértices/arestas/faces, extrusão, chanfro, loop cut
+  e bridge de loops.
+- Modificadores: espelho X/Y/Z, array em X e reset de transformação.
+- Iluminação global, sombras, física simples, animação por keyframes,
+  desfazer/refazer e persistência em `cena.json`.
+- Documentação dedicada: **[EDITOR.md](EDITOR.md)** e
+  **[ATALHOS_EDITOR.md](ATALHOS_EDITOR.md)**.
+
+### 19.3 Desempenho
 
 - Strings passaram a usar **refcount no cabeçalho**.
 - Interpretador de AST e VM ganharam **inline cache de variáveis** com hash
   pré-calculado e epoch de escopo.
 - Benchmark completo: de ~5,35 s para ~3,05–3,10 s neste ambiente.
 
-### 19.3 Motor gráfico Nexus Core
+### 19.4 Motor gráfico Nexus Core 4.1
 
 <p align="center">
   <img src="docs/assets/nexus-core.png" alt="Nexus Core — By grupo kaliax" width="240">
@@ -932,31 +957,65 @@ Graphics.SalvarFrame("nexus-frame.png")
 Graphics.Fechar()
 ```
 
-Entregas da versão 4.0 no motor:
+Entregas da versão 4.1 no motor:
 
-- **75 funções nativas** `Graphics.*` para janela, frame, primitivas, cores,
+- **84 funções nativas** `Graphics.*` para janela, frame, primitivas, cores,
   texto, texturas, imagens, eventos, FPS/tempo, câmera, viewport e 3D.
+- **Iluminação 3D ampliada**: `LuzSol3D` (intensidade), `Ambiente3D` com
+  intensidade, até 16 luzes locais (`LuzPonto3D`, `LuzSpot3D`,
+  `LuzesLimpar3D`).
+- **Sombras**: `Sombra3D(ativo, resolucao)` com mapas por luz e teste por pixel.
+- **Gizmo e estado**: `Gizmo3D`, `EstadoSalvar`/`EstadoRestaurar` (pilha de 8
+  níveis) e `Roda`/botão do meio para navegação.
 - **Imagens**: leitura PPM/BMP/TGA/PNG; escrita PPM/BMP/TGA/PNG (writer PNG
   próprio, sem libpng obrigatória).
 - **3D por software**: z-buffer, câmera look-at, projeção perspectiva/ortográfica,
   luz Lambert, culling e malhas (cubo, esfera, cilindro, plano, engrenagem).
-- **GPU opcional** OpenGL ES 2.0 via EGL offscreen + fallback CPU.
+- **GPU Vulkan/OpenGL ES** via loader/EGL (dlopen) offscreen + fallback CPU,
+  com seleção explícita `"vulkan"`/`"opengl"`/`"auto"`/`"cpu"`.
 - **Backends** `null`, `x11`, `win32` e `terminal`.
-- **Erro oficial** `NG-601` (`NG_ERR_GRAFICOS`).
+- **Erro oficial** `NG-701` (`NG_ERR_FATAL`, erro fatal), unificando as falhas
+  do subsistema gráfico.
 
 O funcionamento passo a passo do motor está em
 **[NG-GRAPHICS.md](NG-GRAPHICS.md)**, incluindo o ciclo completo de um frame.
 
-### 19.4 Versão e documentação
+### 19.5 Versão e documentação
 
-- Versão unificada em **4.0** no CLI, REPL, `@info`, headers (`NG_VERSION`,
+- Versão unificada em **4.1** no CLI, REPL, `@info`, headers (`NG_VERSION`,
   `NG_REPL_VERSION`, `NG_NEXUS_VERSAO`) e nesta documentação.
-- Nova documentação dedicada: **NG-GRAPHICS.md**.
-- Novo teste de equivalência AST × bytecode: **`testes/test_bytecode.sh`**.
+- Documentações dedicadas: **NG-GRAPHICS.md**, **EDITOR.md** e
+  **ATALHOS_EDITOR.md**.
+- Teste de equivalência AST × bytecode: **`testes/test_bytecode.sh`**.
 
 ---
 
-## 20. Licença
+## 20. Editor 3D (`editor.ng`)
+
+O repositório inclui um editor de cenas 3D completo, escrito na própria NG:
+
+```bash
+./bin/ng executar editor.ng
+```
+
+O editor cobre:
+
+- câmera orbital, viewport 3D, grade e chão;
+- criação de primitivas e luzes;
+- transformações G/R/S e gizmo de eixos;
+- edição de malha (vértices, arestas, faces, extrusão, chanfro, loop cut,
+  bridge);
+- modificadores, iluminação, sombras e física;
+- animação por keyframes com timeline;
+- salvamento/carregamento em `cena.json` e histórico de desfazer/refazer.
+
+A documentação completa, com todas as teclas, menus e o formato do arquivo de
+cena, está em **[EDITOR.md](EDITOR.md)**. A referência rápida de atalhos está
+em **[ATALHOS_EDITOR.md](ATALHOS_EDITOR.md)**.
+
+---
+
+## 21. Licença
 
 A NG é distribuída sob a **Licença MIT**. Veja o arquivo [`LICENSE`](LICENSE).
 
@@ -968,5 +1027,5 @@ software é fornecido **“como está”**, sem garantias de qualquer tipo.
 
 ---
 
-*Docs atualizadas para o engine **NG v4.0** — fonte: `src/`, `include/`,
-`testes/`, `Makefile` do repositório.*
+*Docs atualizadas para o engine **NG v4.1** — fonte: `src/`, `include/`,
+`testes/`, `editor.ng` e `Makefile` do repositório.*

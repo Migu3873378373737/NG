@@ -58,6 +58,20 @@ static inline int cy_(NGNexusCtx* ctx, int y) {
     return (int)lrintf(((float)y - ctx->cam_y) * ctx->cam_zoom);
 }
 
+/* Linha em coordenadas de tela (ja passou pela camera). */
+static void linha_tela(NGNexusCtx* ctx, int x1, int y1, int x2, int y2, NGNexusCor c) {
+    int dx = abs(x2 - x1), sx = x1 < x2 ? 1 : -1;
+    int dy = -abs(y2 - y1), sy = y1 < y2 ? 1 : -1;
+    int err = dx + dy;
+    for (;;) {
+        ng_nexus_blend_px(ctx, x1, y1, c);
+        if (x1 == x2 && y1 == y2) break;
+        int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x1 += sx; }
+        if (e2 <= dx) { err += dx; y1 += sy; }
+    }
+}
+
 void ng_nexus_render_reset(NGNexusCtx* ctx) {
     ctx->clip_x = 0;
     ctx->clip_y = 0;
@@ -71,15 +85,10 @@ void ng_nexus_render_reset(NGNexusCtx* ctx) {
 void ng_nexus_render_limpar(NGNexusCtx* ctx, NGNexusCor c) {
     if (!ctx->fb) return;
     NGNexusPixel p = ng_nexus_pixel_pack(c);
-    if (c.a == 255) {
-        /* Caminho rapido: preenchimento uniforme. */
-        for (size_t i = 0, n = (size_t)ctx->fb_l * (size_t)ctx->fb_a; i < n; i++) {
-            ctx->fb[i] = p;
-        }
-        return;
-    }
+    /* Clear substitui o conteudo (nao e uma primitiva com blend): repetir
+       Limpar com alpha < 255 nao pode acumular cor. */
     for (size_t i = 0, n = (size_t)ctx->fb_l * (size_t)ctx->fb_a; i < n; i++) {
-        ctx->fb[i] = blend_px(ctx->fb[i], p);
+        ctx->fb[i] = p;
     }
 }
 
@@ -88,21 +97,7 @@ void ng_nexus_render_pixel(NGNexusCtx* ctx, int x, int y, NGNexusCor c) {
 }
 
 void ng_nexus_render_linha(NGNexusCtx* ctx, int x1, int y1, int x2, int y2, NGNexusCor c) {
-    x1 = cx_(ctx, x1);
-    y1 = cy_(ctx, y1);
-    x2 = cx_(ctx, x2);
-    y2 = cy_(ctx, y2);
-
-    int dx = abs(x2 - x1), sx = x1 < x2 ? 1 : -1;
-    int dy = -abs(y2 - y1), sy = y1 < y2 ? 1 : -1;
-    int err = dx + dy;
-    for (;;) {
-        ng_nexus_blend_px(ctx, x1, y1, c);
-        if (x1 == x2 && y1 == y2) break;
-        int e2 = 2 * err;
-        if (e2 >= dy) { err += dy; x1 += sx; }
-        if (e2 <= dx) { err += dx; y1 += sy; }
-    }
+    linha_tela(ctx, cx_(ctx, x1), cy_(ctx, y1), cx_(ctx, x2), cy_(ctx, y2), c);
 }
 
 void ng_nexus_render_retangulo(NGNexusCtx* ctx, int x, int y, int l, int a,
@@ -124,10 +119,10 @@ void ng_nexus_render_retangulo(NGNexusCtx* ctx, int x, int y, int l, int a,
         }
         return;
     }
-    ng_nexus_render_linha(ctx, x0, y0, x1, y0, c);
-    ng_nexus_render_linha(ctx, x1, y0, x1, y1, c);
-    ng_nexus_render_linha(ctx, x1, y1, x0, y1, c);
-    ng_nexus_render_linha(ctx, x0, y1, x0, y0, c);
+    linha_tela(ctx, x0, y0, x1, y0, c);
+    linha_tela(ctx, x1, y0, x1, y1, c);
+    linha_tela(ctx, x1, y1, x0, y1, c);
+    linha_tela(ctx, x0, y1, x0, y0, c);
 }
 
 void ng_nexus_render_circulo(NGNexusCtx* ctx, int cx, int cy, int r,
@@ -182,9 +177,9 @@ void ng_nexus_render_triangulo(NGNexusCtx* ctx, int x1, int y1, int x2, int y2,
     int cxx = cx_(ctx, x3), cyy = cy_(ctx, y3);
 
     if (!preenchido) {
-        ng_nexus_render_linha(ctx, ax, ay, bx, by, c);
-        ng_nexus_render_linha(ctx, bx, by, cxx, cyy, c);
-        ng_nexus_render_linha(ctx, cxx, cyy, ax, ay, c);
+        linha_tela(ctx, ax, ay, bx, by, c);
+        linha_tela(ctx, bx, by, cxx, cyy, c);
+        linha_tela(ctx, cxx, cyy, ax, ay, c);
         return;
     }
 

@@ -38,7 +38,17 @@ typedef enum NG_OpCode {
     OP_RETURN,          /* reservado (MVP ainda nao emite) */
     OP_PRINT,           /* desempilha e imprime */
     OP_POP,             /* descarta o topo */
-    OP_HALT
+    OP_HALT,
+    /* --- Extensoes de cobertura + otimizacao --- */
+    OP_IMPORT,          /* arg = const string modulo; ng_module_load_into_env */
+    OP_ARRAY,           /* arg = n; desempilha n, empilha array NG */
+    OP_INDEX,           /* desempilha indice+alvo, empilha elemento */
+    OP_TABLE_GET,       /* arg = const string campo; membro de tabela */
+    OP_MEMBER_CALL,     /* arg = const string campo; aux = argc; receiver+args -> resultado */
+    OP_LOOP_BEGIN,      /* arg = const string var; arg2=end patch (aux); pop iteravel */
+    OP_LOOP_END,        /* arg = body target; aux = end; iteracao/retorno */
+    OP_INC_VAR,         /* arg = const nome; var = var + 1 (numero) */
+    OP_ADD_VAR_VAR      /* arg=dest, aux=srcA, hash=srcB (const idx); X = A + B numerico */
 } NG_OpCode;
 
 typedef struct NGInstruction {

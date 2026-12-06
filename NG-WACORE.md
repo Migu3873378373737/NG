@@ -90,7 +90,7 @@ A Baileys resolve a versão **dinamicamente em cada conexão**:
 5. Usa identidade oficial de navegador (ex.: `Browsers.macOS('Chrome')` /
    `Browsers.ubuntu('Chrome')`); `@wacore` usa `PlatformType.WEB` + UA Chrome.
 
-### O que `@wacore` faz agora (4.0)
+### O que `@wacore` faz agora (desde a 4.0)
 
 - `wc_resolve_wa_web_version()` em cada `Wacore.Iniciar` e cada conexão.
 - Ordem:

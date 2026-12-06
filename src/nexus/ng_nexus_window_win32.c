@@ -37,6 +37,10 @@ static int vk_para_codigo(WPARAM vk) {
         case VK_SHIFT:     return 260;
         case VK_CONTROL:   return 261;
         case VK_MENU:      return 262;
+        case VK_PRIOR:     return 265;
+        case VK_NEXT:      return 266;
+        case VK_HOME:      return 267;
+        case VK_END:       return 268;
         default:           return 0;
     }
 }
@@ -112,6 +116,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ev.tipo = NG_NEXUS_EVT_JANELA;
             ev.largura = (int)LOWORD(lp);
             ev.altura = (int)HIWORD(lp);
+            if (ctx->backend_dados) {
+                NGNexusWin32* d = (NGNexusWin32*)ctx->backend_dados;
+                d->l = ev.largura;
+                d->a = ev.altura;
+            }
             empurrar(ctx, &ev);
             return 0;
         }

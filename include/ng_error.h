@@ -28,7 +28,7 @@
 #define NG_ERR_DB_MODULE      "NG-405"
 #define NG_ERR_JSON           "NG-406"
 #define NG_ERR_DIAG           "NG-407"
-#define NG_ERR_GRAFICOS       "NG-601"
+#define NG_ERR_FATAL        "NG-701"
 
 static inline void ng_error_print(const char* code, const char* title, const char* file, int line, int col, const char* desc, const char* suggestion) {
     fprintf(stderr, "\n[%s] %s\n\n", code, title);

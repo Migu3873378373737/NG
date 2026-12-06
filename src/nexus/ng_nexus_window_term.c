@@ -38,7 +38,15 @@
 #define NG_TECLA_DIR_T   257
 #define NG_TECLA_CIMA_T  258
 #define NG_TECLA_BAIXO_T 259
+#define NG_TECLA_SHIFT_T 260
+#define NG_TECLA_CTRL_T  261
+#define NG_TECLA_ALT_T   262
 #define NG_TECLA_ESC_T   263
+#define NG_TECLA_TAB_T   264
+#define NG_TECLA_PGUP_T  265
+#define NG_TECLA_PGDN_T  266
+#define NG_TECLA_HOME_T  267
+#define NG_TECLA_END_T   268
 
 typedef struct {
     bool ascii;
@@ -170,7 +178,12 @@ static bool term_abrir(NGNexusCtx* ctx, char* erro, size_t erro_cap) {
     if (isatty(STDIN_FILENO)) {
         if (tcgetattr(STDIN_FILENO, &d->saved_termios) == 0) {
             struct termios raw = d->saved_termios;
-            raw.c_lflag &= ~(ICANON | ECHO);
+            /* ISIG: Ctrl+C/Z/\\ chegam como bytes (nao matam/suspendem o editor)
+               IXON:  Ctrl+S/Q nao congelam a saida
+               ICRNL: Enter continua '\\r'
+               IEXTEN: Ctrl+V literal */
+            raw.c_lflag &= ~(ICANON | ECHO | ISIG | IEXTEN);
+            raw.c_iflag &= ~(IXON | ICRNL);
             raw.c_cc[VMIN] = 0;
             raw.c_cc[VTIME] = 0;
             if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0) d->raw = true;
@@ -288,7 +301,16 @@ static void term_pump(NGNexusCtx* ctx) {
     for (ssize_t i = 0; i < n; i++) {
         unsigned char c = (unsigned char)buf[i];
         if (c == 0x1b) {
-            /* sequencia de escape de seta: ESC [ A/B/C/D */
+            /* sequencias de escape: setas, Shift+Tab, Home/End/PgUp/PgDn */
+            if (i + 3 < n && buf[i + 1] == '[' && buf[i + 3] == '~') {
+                int code = 0;
+                char dd = buf[i + 2];
+                if (dd == '5') code = NG_TECLA_PGUP_T;
+                else if (dd == '6') code = NG_TECLA_PGDN_T;
+                else if (dd == '1' || dd == '7') code = NG_TECLA_HOME_T;
+                else if (dd == '4' || dd == '8') code = NG_TECLA_END_T;
+                if (code) { term_inject(ctx, d, code, true); i += 3; continue; }
+            }
             if (i + 2 < n && buf[i + 1] == '[') {
                 int code = 0;
                 char k = buf[i + 2];
@@ -296,13 +318,52 @@ static void term_pump(NGNexusCtx* ctx) {
                 else if (k == 'B') code = NG_TECLA_BAIXO_T;
                 else if (k == 'C') code = NG_TECLA_DIR_T;
                 else if (k == 'D') code = NG_TECLA_ESQ_T;
+                else if (k == 'H') code = NG_TECLA_HOME_T;
+                else if (k == 'F') code = NG_TECLA_END_T;
+                else if (k == 'Z') {
+                    /* Shift+Tab */
+                    term_inject(ctx, d, NG_TECLA_SHIFT_T, true);
+                    code = NG_TECLA_TAB_T;
+                }
                 if (code) { term_inject(ctx, d, code, true); i += 2; continue; }
+                /* consome a sequencia ate a letra final (ex.: ESC [ 1 ; 5 C) */
+                ssize_t j = i + 2;
+                while (j < n && !(buf[j] >= 'A' && buf[j] <= 'Z')) j++;
+                i = j;
+                continue;
+            }
+            if (i + 1 < n) {
+                /* ESC + tecla = Alt+tecla */
+                unsigned char c2 = (unsigned char)buf[i + 1];
+                term_inject(ctx, d, NG_TECLA_ALT_T, true);
+                if (c2 >= 'A' && c2 <= 'Z') {
+                    term_inject(ctx, d, NG_TECLA_SHIFT_T, true);
+                    term_inject(ctx, d, (int)(c2 - 'A' + 'a'), true);
+                } else {
+                    term_inject(ctx, d, (int)c2, true);
+                }
+                i++;
+                continue;
             }
             term_inject(ctx, d, NG_TECLA_ESC_T, true);   /* ESC puro */
             continue;
         }
-        /* ASCII minusculo para letras (WASD etc.) */
-        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        /* Tab, Enter e Backspace tem codigos especiais no editor. */
+        if (c == 0x09) { term_inject(ctx, d, NG_TECLA_TAB_T, true); continue; }
+        if (c == 0x0d || c == 0x0a) { term_inject(ctx, d, '\r', true); continue; }
+        if (c == 0x7f || c == 0x08) { term_inject(ctx, d, 8, true); continue; }
+        /* Bytes de controle 0x01..0x1a = Ctrl+letra. */
+        if (c >= 0x01 && c <= 0x1a) {
+            term_inject(ctx, d, NG_TECLA_CTRL_T, true);
+            term_inject(ctx, d, (int)('a' + (c - 1)), true);
+            continue;
+        }
+        /* Maiuscula = Shift+letra (terminal nao envia modificadores). */
+        if (c >= 'A' && c <= 'Z') {
+            term_inject(ctx, d, NG_TECLA_SHIFT_T, true);
+            term_inject(ctx, d, (int)(c - 'A' + 'a'), true);
+            continue;
+        }
         term_inject(ctx, d, (int)c, true);
     }
 #endif

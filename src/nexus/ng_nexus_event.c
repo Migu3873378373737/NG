@@ -62,6 +62,12 @@ void ng_nexus_input_atualizar(NGNexusCtx* ctx, const NGNexusEvento* ev) {
             else if (ev->botao == 1) ctx->mouse_meio = ev->pressionada;
             else if (ev->botao == 2) ctx->mouse_dir = ev->pressionada;
             break;
+        case NG_NEXUS_EVT_JANELA:
+            if (ev->largura > 0 && ev->altura > 0) {
+                ctx->req_l = ev->largura;
+                ctx->req_a = ev->altura;
+            }
+            break;
         default:
             break;
     }
@@ -118,6 +124,10 @@ bool ng_nexus_tecla_pressionada(int tecla) {
 #define NG_TECLA_ALT    262
 #define NG_TECLA_ESC    263
 #define NG_TECLA_TAB    264
+#define NG_TECLA_PGUP   265
+#define NG_TECLA_PGDN   266
+#define NG_TECLA_HOME   267
+#define NG_TECLA_END    268
 
 int ng_nexus_tecla_codigo(const char* nome) {
     if (!nome || !*nome) return 0;
@@ -132,6 +142,10 @@ int ng_nexus_tecla_codigo(const char* nome) {
         {"shift", NG_TECLA_SHIFT}, {"ctrl", NG_TECLA_CTRL}, {"alt", NG_TECLA_ALT},
         {"esc", NG_TECLA_ESC}, {"escape", NG_TECLA_ESC},
         {"tab", NG_TECLA_TAB},
+        {"pgup", NG_TECLA_PGUP}, {"pageup", NG_TECLA_PGUP}, {"page_up", NG_TECLA_PGUP},
+        {"pgdn", NG_TECLA_PGDN}, {"pagedown", NG_TECLA_PGDN}, {"page_down", NG_TECLA_PGDN},
+        {"home", NG_TECLA_HOME}, {"inicio", NG_TECLA_HOME},
+        {"end", NG_TECLA_END}, {"fim", NG_TECLA_END},
         {"espaco", ' '}, {"space", ' '},
         {"enter", '\r'}, {"return", '\r'},
         {"backspace", 8},
@@ -141,6 +155,26 @@ int ng_nexus_tecla_codigo(const char* nome) {
         if (strcmp(mapa[i].nome, nome) == 0) return mapa[i].codigo;
     }
     return 0;
+}
+
+int ng_nexus_roda_consumir(void) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    ng_nexus_trava_lock(&ctx->trava);
+    int r = ctx->roda;
+    ctx->roda = 0;
+    ng_nexus_trava_unlock(&ctx->trava);
+    return r;
+}
+
+
+bool ng_nexus_mouse_meio(int* x, int* y, bool* botao_meio) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    ng_nexus_trava_lock(&ctx->trava);
+    if (x) *x = ctx->mouse_x;
+    if (y) *y = ctx->mouse_y;
+    if (botao_meio) *botao_meio = ctx->mouse_meio;
+    ng_nexus_trava_unlock(&ctx->trava);
+    return true;
 }
 
 bool ng_nexus_mouse(int* x, int* y, bool* botao_esq) {
