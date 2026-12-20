@@ -237,4 +237,82 @@ echo "$OUT" | grep -q "Quadros renderizados" || falhou "exemplo nao completou: $
 VIS="$(printf '%s' "$OUT" | tr -d ' \n' | head -c 50)"
 [ -n "$VIS" ] || falhou "exemplo nao produziu saida visivel"
 
+# ------------------------------------------------------------------
+echo "== materiais estilo Blender + retrocompatibilidade de nomes"
+cat > "$TMP/mat.ng" <<'EOF'
+Importar @graphics
+Graphics.UsarBackend("null")
+Graphics.Configurar(64, 32, "Mat", "cpu")
+Graphics.Abrir()
+Graphics.Modo3D(true)
+Graphics.Projecao3D(60.0, 2.0, 0.1, 100.0)
+Graphics.Camera3D(0.0, 0.0, 5.0,  0.0, 0.0, 0.0,  0.0, 1.0, 0.0)
+Graphics.LuzSol3D(-0.4, -1.0, -0.3, "#ffffff", 2.0)
+Cubo = Graphics.MalhaCubo(1.0, "branco")
+Graphics.Limpar3D("#0b0b16")
+
+# nomes antigos continuam validos
+Print Graphics.MaterialDefinir("vidro", "azul")
+Print Graphics.MaterialTipo()
+Print Graphics.MaterialDefinir("metal", "vermelho")
+Print Graphics.MaterialTipo()
+Print Graphics.MaterialDefinir("copo", "#88ccff")
+Print Graphics.MaterialTipo()
+Print Graphics.MaterialDefinir("madeira", "#8b5a2b")
+Print Graphics.MaterialDefinir("borracha", "preto")
+Print Graphics.MaterialDefinir("plastico", "verde")
+Graphics.Desenhar3D(Cubo, 0.0, 0.0, 0.0,  0.0, 0.0, 0.0,  1.0)
+
+# tipos novos (estilo Blender)
+Print Graphics.MaterialDefinir("principled", "laranja")
+Print Graphics.MaterialTipo()
+Print Graphics.MaterialDefinir("difuso", "amarelo")
+Print Graphics.MaterialDefinir("brilho", "branco")
+Print Graphics.MaterialDefinir("translucido", "verde")
+Print Graphics.MaterialDefinir("emissivo", "ciano")
+Print Graphics.MaterialDefinir("subsuperficie", "rosa")
+Print Graphics.MaterialDefinir("toon", "azul")
+Print Graphics.MaterialDefinir("sheen", "roxo")
+Print Graphics.MaterialDefinir("clearcoat", "branco")
+Print Graphics.MaterialDefinir("refracao", "branco")
+Graphics.Desenhar3D(Cubo, 0.0, 0.0, 0.0,  0.0, 0.0, 0.0,  1.0)
+
+# parametros do Principled
+Graphics.MaterialDefinir("principled", "vermelho")
+Print Graphics.MaterialParametro("metalico", 1.0)
+Print Graphics.MaterialParametro("roughness", 0.2)
+Print Graphics.MaterialParametro("ior", 1.5)
+Print Graphics.MaterialParametro("alpha", 0.5)
+Print Graphics.MaterialParametro("transmission", 0.4)
+Print Graphics.MaterialParametro("subsurface", 0.3)
+Print Graphics.MaterialParametro("sheen", 0.5)
+Print Graphics.MaterialParametro("clearcoat", 0.7)
+Print Graphics.MaterialParametro("specular", 0.9)
+Print Graphics.MaterialParametro("emissao", 2.0)
+Print Graphics.MaterialEmissao("ciano", 1.5)
+Print Graphics.MaterialParametro("inexistente", 1.0)
+Print Graphics.MaterialParametro("ior", 99.0)
+Info = Graphics.MaterialInfo()
+Print Info.tipo
+Print Info.metalico
+Print Info.rugosidade
+Print Info.ativo
+Print Graphics.MaterialTipos()
+Graphics.MaterialCor("azul")
+Print Graphics.MaterialTipo()
+Graphics.MaterialLimpar()
+Print Graphics.MaterialAtivo()
+Graphics.Atualizar()
+Graphics.Fechar()
+Print "MAT-OK"
+EOF
+OUT="$(NG_NEXUS_BACKEND=null "$BIN" "$TMP/mat.ng" 2>&1)" || falhou "teste de materiais falhou: $OUT"
+echo "$OUT" | grep -q "MAT-OK" || falhou "teste de materiais incompleto: $OUT"
+echo "$OUT" | grep -qx "vidro" || falhou "MaterialTipo vidro: $OUT"
+echo "$OUT" | grep -qx "metal" || falhou "MaterialTipo metal: $OUT"
+echo "$OUT" | grep -qx "copo" || falhou "MaterialTipo copo: $OUT"
+echo "$OUT" | grep -qx "principled" || falhou "MaterialTipo principled: $OUT"
+[ "$(printf '%s\n' "$OUT" | grep -cx 'false')" -ge 2 ] || falhou "validacao de parametros nao retornou false: $OUT"
+echo "$OUT" | grep -q "padrao principled difuso" || falhou "MaterialTipos incompleto: $OUT"
+
 echo "== NG-Graphics 3D: todos os testes passaram"

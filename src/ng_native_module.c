@@ -11,6 +11,7 @@
 #include "ng_zap.h"
 #include "ng_wacore.h"
 #include "ng_graphics.h"
+#include "ng_audio.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -84,4 +85,5 @@ void ng_native_modules_init(void) {
     ng_zap_module_register();
     ng_wacore_module_register();
     ng_graphics_module_register();
+    ng_audio_module_register();
 }

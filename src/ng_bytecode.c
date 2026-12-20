@@ -473,6 +473,8 @@ static NGValue bc_binary(NG_OpCode op, NGValue* l, NGValue* r) {
         } else if (l->type == NG_VAL_STRING && r->type == NG_VAL_STRING) {
             res = ng_val_bool(strcmp(l->as.string ? l->as.string : "",
                                      r->as.string ? r->as.string : "") == 0);
+        } else if (l->type == NG_VAL_TABLE && r->type == NG_VAL_TABLE) {
+            res = ng_val_bool(l->as.table == r->as.table);   /* identidade, como no Lua */
         } else {
             res = ng_val_bool(false);
         }
@@ -484,6 +486,8 @@ static NGValue bc_binary(NG_OpCode op, NGValue* l, NGValue* r) {
         } else if (l->type == NG_VAL_STRING && r->type == NG_VAL_STRING) {
             res = ng_val_bool(strcmp(l->as.string ? l->as.string : "",
                                      r->as.string ? r->as.string : "") != 0);
+        } else if (l->type == NG_VAL_TABLE && r->type == NG_VAL_TABLE) {
+            res = ng_val_bool(l->as.table != r->as.table);
         } else {
             res = ng_val_bool(true);
         }
@@ -528,7 +532,7 @@ static NGValue bc_index_get(const NGValue* target, const NGValue* index) {
             }
         } else if (index->type == NG_VAL_STRING && index->as.string) {
             NGValue field;
-            if (ng_table_get(target->as.table, index->as.string, &field)) {
+            if (ng_table_get_meta(target->as.table, index->as.string, &field)) {
                 result = ng_val_clone(&field);
             }
         }
@@ -576,11 +580,31 @@ static NGValue bc_call(NGInterpreter* interp, const NGValue* callee,
 
     if (callee->type == NG_VAL_TABLE && callee->as.table) {
         NGValue call_method;
-        if (ng_table_get(callee->as.table, "__call", &call_method) ||
-            ng_table_get(callee->as.table, "novo", &call_method) ||
-            ng_table_get(callee->as.table, "Novo", &call_method)) {
+        bool achou = ng_table_get(callee->as.table, "__call", &call_method) ||
+                     ng_table_get(callee->as.table, "novo", &call_method) ||
+                     ng_table_get(callee->as.table, "Novo", &call_method);
+        bool prepend_self = false;
+        if (!achou && callee->as.table->metatable &&
+            ng_table_get(callee->as.table->metatable, "__call", &call_method)) {
+            achou = true;
+            prepend_self = true;
+        }
+        if (achou) {
             interp->receiver_table = callee->as.table;
-            result = ng_interp_call_func(interp, &call_method, args, arg_count);
+            if (prepend_self) {
+                NGValue* tmp = (NGValue*)malloc(sizeof(NGValue) * (arg_count + 1));
+                if (tmp) {
+                    tmp[0] = ng_val_clone(callee);
+                    for (size_t k = 0; k < arg_count; k++) tmp[k + 1] = ng_val_clone(&args[k]);
+                    result = ng_interp_call_func(interp, &call_method, tmp, arg_count + 1);
+                    for (size_t k = 0; k < arg_count + 1; k++) ng_val_free(&tmp[k]);
+                    free(tmp);
+                } else {
+                    result = ng_interp_call_func(interp, &call_method, args, arg_count);
+                }
+            } else {
+                result = ng_interp_call_func(interp, &call_method, args, arg_count);
+            }
             called = true;
         }
     }
@@ -821,7 +845,7 @@ NGValue ng_bytecode_run(NGInterpreter* interp, NGBytecodeChunk* chunk) {
                 const char* field = chunk->constants[ins->arg].as.string;
                 if (tbl.type == NG_VAL_TABLE && tbl.as.table) {
                     NGValue fv;
-                    if (ng_table_get(tbl.as.table, field, &fv)) res = ng_val_clone(&fv);
+                    if (ng_table_get_meta(tbl.as.table, field, &fv)) res = ng_val_clone(&fv);
                 }
                 ng_val_free(&tbl);
                 stack[sp++] = res;
@@ -856,7 +880,7 @@ NGValue ng_bytecode_run(NGInterpreter* interp, NGBytecodeChunk* chunk) {
                 if (receiver.type == NG_VAL_TABLE && receiver.as.table) {
                     interp->receiver_table = receiver.as.table;
                     NGValue fv;
-                    if (ng_table_get(receiver.as.table, field, &fv)) callee = ng_val_clone(&fv);
+                    if (ng_table_get_meta(receiver.as.table, field, &fv)) callee = ng_val_clone(&fv);
                 }
                 NGValue res = bc_call(interp, &callee, args, (size_t)argc);
                 interp->receiver_table = prev_receiver;

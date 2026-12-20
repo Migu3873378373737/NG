@@ -16,6 +16,10 @@ typedef struct NGTable {
     size_t count;
     /* Compartilhamento seguro: valores de tabela sao referencias. */
     size_t ref_count;
+    /* Metatabela (estilo Lua): __index, __newindex, __call. Referencia
+       contada; ciclos (ex.: Pessoa.__index = Pessoa) nao sao coletados
+       porque o runtime usa refcount, nao GC. */
+    struct NGTable* metatable;
 } NGTable;
 
 typedef struct NGEnv {
@@ -44,6 +48,12 @@ static const char* const g_small_index_keys[10] = {
 
 void ng_table_retain(struct NGTable* table);
 void ng_table_release(struct NGTable* table);
+
+/* Metatabela e acesso com heranca (implementado em runtime.c; nao inline
+   porque a busca por __index e recursiva por cadeia de tabelas). */
+void ng_table_set_metatable(NGTable* table, NGTable* metatable);
+bool ng_table_get_meta(NGTable* table, const char* key, NGValue* out_val);
+bool ng_table_set_meta(NGTable* table, const char* key, NGValue value);
 
 static inline bool ng_table_set_ex(NGTable* restrict table, const char* key, unsigned long prehash,
                                    NGValue value, NGEntry** out_entry, bool* created) {
@@ -133,6 +143,7 @@ static inline NGEnv* ng_env_new(NGEnv* parent) {
     env->table.size = 16;
     env->table.count = 0;
     env->table.ref_count = 1;
+    env->table.metatable = NULL;
     env->table.buckets = (NGEntry**)calloc(env->table.size, sizeof(NGEntry*));
     if (!env->table.buckets) {
         free(env);

@@ -1,0 +1,86 @@
+# OOP estilo Lua na NG: tabelas {}, metatabelas (__index, __newindex, __call)
+# e metodos com ':' (self implicito).
+
+Importar @objeto
+
+# --- 1. Classe com metatabela ---
+Pessoa = {}
+Pessoa.__index = Pessoa
+
+Funcao Pessoa.novo(nome, idade) [
+    self = setmetatable({}, Pessoa)
+    self.nome = nome
+    self.idade = idade
+    Y = self
+]
+
+Funcao Pessoa:falar() [
+    Print "Oi, eu sou " + self.nome
+]
+
+Funcao Pessoa:aniversario() [
+    self.idade = self.idade + 1
+    Y = self.idade
+]
+
+Ana = Pessoa.novo("Ana", 30)
+Print Ana.nome
+Print Ana.idade
+Ana:falar()
+Print Ana:aniversario()
+Print Ana.idade
+
+# --- 2. Metodo com self explicito (equivalente) ---
+Funcao Pessoa.maiorIdade(self) [
+    Y = self.idade >= 18
+]
+Print Ana.maiorIdade(Ana)
+Print Ana:maiorIdade()
+
+# --- 3. Heranca via metatabela da classe ---
+Aluno = {}
+Aluno.__index = Aluno
+setmetatable(Aluno, { __index = Pessoa })
+
+Funcao Aluno.novo(nome, idade, curso) [
+    self = setmetatable({}, Aluno)
+    self.nome = nome
+    self.idade = idade
+    self.curso = curso
+    Y = self
+]
+
+Bia = Aluno.novo("Bia", 20, "Computacao")
+Bia:falar()               # herdado de Pessoa
+Print Bia.curso
+Print type(Bia)
+Print type(Bia.nome)
+
+# --- 4. __newindex e __call ---
+Proxy = { }
+Interno = {}
+setmetatable(Proxy, { __newindex = Interno })
+Proxy.chave = "guardado no Interno"
+Print Interno.chave
+
+Chamavel = {}
+setmetatable(Chamavel, {
+    __call = Funcao(t, a) [
+        Y = "chamado com " + a
+    ]
+})
+Print Chamavel("argumento")
+
+# --- 5. Tabela literal e rawget/rawset ---
+Config = { largura = 800, altura = 600, titulo = "NG" }
+Print Config.largura
+Print rawget(Config, "titulo")
+rawset(Config, "fps", 60)
+Print Config.fps
+
+Lista = { 10, 20, 30 }
+Print Lista[0]
+Print Lista[2]
+Print Lista.length
+
+Print "OOP OK"

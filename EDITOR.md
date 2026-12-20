@@ -3,7 +3,7 @@
 > Editor de cenas 3D escrito **na própria linguagem NG**, usando o motor
 > gráfico **Nexus Core** (`@graphics`).
 >
-> **Versão:** NG **4.1** · Editor **4.1** · Nexus Core **4.1**.
+> **Versão:** NG **4.2** · Editor **4.2** · Nexus Core **4.2**.
 >
 > Arquivos: [`editor.ng`](editor.ng) (versão principal) e
 > [`editor_com_grade.ng`](editor_com_grade.ng) (variante com grade comentada).
@@ -691,5 +691,5 @@ O editor também documenta, na prática, as APIs novas do Nexus Core 4.1:
 
 ---
 
-*Documentação do editor da **NG 4.1** — fonte: `editor.ng`,
+*Documentação do editor da **NG 4.2** — fonte: `editor.ng`,
 `editor_com_grade.ng`, `include/ng_nexus.h` e `src/ng_graphics_module.c`.*

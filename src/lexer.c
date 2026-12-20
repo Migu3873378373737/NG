@@ -89,6 +89,9 @@ NGToken ng_lexer_next_token(NGLexer* l) {
     if (c == '@') { advance(l); tok.type = NG_TOK_AT;       return tok; }
     if (c == '.') { advance(l); tok.type = NG_TOK_DOT;      return tok; }
     if (c == ',') { advance(l); tok.type = NG_TOK_COMMA;    return tok; }
+    if (c == '{') { advance(l); tok.type = NG_TOK_LBRACE;   return tok; }
+    if (c == '}') { advance(l); tok.type = NG_TOK_RBRACE;   return tok; }
+    if (c == ':') { advance(l); tok.type = NG_TOK_COLON;    return tok; }
     if (c == '+') { advance(l); tok.type = NG_TOK_PLUS;     return tok; }
     if (c == '-') { advance(l); tok.type = NG_TOK_MINUS;    return tok; }
     if (c == '*') { advance(l); tok.type = NG_TOK_STAR;     return tok; }
@@ -196,7 +199,7 @@ NGToken ng_lexer_next_token(NGLexer* l) {
         const char* text = l->source + start;
 
         NGTokenType type = NG_TOK_IDENTIFIER;
-        if (text_equals(text, len, "Print")) type = NG_TOK_KW_PRINT;
+        if (text_equals(text, len, "Print") || text_equals(text, len, "print")) type = NG_TOK_KW_PRINT;
         else if (text_equals(text, len, "G")) type = NG_TOK_KW_G;
         else if (text_equals(text, len, "Y")) type = NG_TOK_KW_Y;
         else if (text_equals(text, len, "Se")) type = NG_TOK_KW_SE;

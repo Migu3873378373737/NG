@@ -84,6 +84,35 @@ typedef struct {
     NGNexusSombraMapa mapa;  /* depth buffer do mapa */
 } NGNexusSombraLuz;
 
+/* Material de superficie (estilo Blender/Principled BSDF) adaptado ao
+   rasterizador por software: os campos alimentam Lambert + Blinn-Phong,
+   emissao, sheen/clearcoat aproximados e transparencia por alpha.
+   Campos com prefixo '_' sao derivados (recalculados em material_derivar). */
+typedef struct {
+    bool ativo;
+    char tipo[32];
+    NGNexusCor cor;         /* cor base (Base Color) */
+    float metalico;         /* Metallic 0..1 */
+    float rugosidade;       /* Roughness 0..1 */
+    float ior;              /* Indice de refracao 1..3 */
+    float alfa;             /* Alpha 0..1 */
+    float transmissao;      /* Transmission 0..1 */
+    float emissao;          /* Emission Strength */
+    NGNexusCor emissao_cor;  /* Emission Color */
+    float subsuperficie;    /* Subsurface 0..1 */
+    float sheen;            /* Sheen 0..1 */
+    float clearcoat;        /* Clearcoat 0..1 */
+    float especular;        /* Specular 0..1 */
+    /* Derivados */
+    float _alfa_ef;
+    float _shininess;
+    float _spec_k;
+    float _spec_r, _spec_g, _spec_b;
+    float _emis_r, _emis_g, _emis_b;
+    float _rim;
+    float _difusa;
+} NGNexusMaterial;
+
 /* Snapshot de estado de quadro (push/pop para UI e passadas). */
 typedef struct {
     int clip_x, clip_y, clip_l, clip_a;
@@ -156,6 +185,9 @@ struct NGNexusCtx {
     struct NGNexusMalha3D* malhas;     /* pool de malhas */
     int malhas_cap;
     int malhas_uso;
+
+    /* ---- Material 3D (estado ativo, estilo Blender/Principled) ---- */
+    NGNexusMaterial mat;
 
     /* ---- Editor 3D: sombras por mapa (shadow mapping) + gizmo ---- */
     NGNexusSombraLuz sombra_sol;       /* mapa/luz solar */

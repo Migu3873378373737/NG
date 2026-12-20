@@ -70,7 +70,7 @@ else ifeq ($(shell test -f /usr/include/X11/Xlib.h && echo yes),yes)
     LDFLAGS += -lX11
 endif
 
-SRC = src/main.c src/lexer.c src/parser.c src/ast.c src/runtime.c src/value.c src/interpreter.c src/ng_bytecode.c src/module.c src/ng_native_module.c src/ng_json.c src/ng_http.c src/ng_http_client.c src/ng_net_libs.c src/ng_transpiler_lua.c src/ng_stdlib.c src/ng_n3cache.c src/repl.c src/ng_process.c src/ng_dependency.c src/ng_interop.c src/ng_collection.c src/ng_sqlite.c src/ng_print.c src/ng_dynamicv.c src/ng_l2.c src/ng_ir.c src/ng_lua_optimizer.c src/ng_outbuf.c src/ng_jit.c src/ng_qr.c src/ng_cripto.c src/ng_ws.c src/ng_zap.c src/ng_wacore.c src/ng_graphics_module.c src/nexus/ng_nexus_core.c src/nexus/ng_nexus_render.c src/nexus/ng_nexus_event.c src/nexus/ng_nexus_image.c src/nexus/ng_nexus_texture.c src/nexus/ng_nexus_backend.c src/nexus/ng_nexus_window_null.c src/nexus/ng_nexus_window_x11.c src/nexus/ng_nexus_window_win32.c src/nexus/ng_nexus_font_data.c src/nexus/ng_nexus_3d.c src/nexus/ng_nexus_gpu_gles.c src/nexus/ng_nexus_gpu_vulkan.c src/nexus/ng_nexus_window_term.c
+SRC = src/main.c src/lexer.c src/parser.c src/ast.c src/runtime.c src/value.c src/interpreter.c src/ng_bytecode.c src/module.c src/ng_native_module.c src/ng_json.c src/ng_http.c src/ng_http_client.c src/ng_net_libs.c src/ng_transpiler_lua.c src/ng_stdlib.c src/ng_n3cache.c src/repl.c src/ng_process.c src/ng_dependency.c src/ng_interop.c src/ng_collection.c src/ng_sqlite.c src/ng_print.c src/ng_dynamicv.c src/ng_l2.c src/ng_ir.c src/ng_lua_optimizer.c src/ng_outbuf.c src/ng_jit.c src/ng_qr.c src/ng_cripto.c src/ng_ws.c src/ng_zap.c src/ng_wacore.c src/ng_graphics_module.c src/ng_audio.c src/nexus/ng_nexus_core.c src/nexus/ng_nexus_render.c src/nexus/ng_nexus_event.c src/nexus/ng_nexus_image.c src/nexus/ng_nexus_texture.c src/nexus/ng_nexus_backend.c src/nexus/ng_nexus_window_null.c src/nexus/ng_nexus_window_x11.c src/nexus/ng_nexus_window_win32.c src/nexus/ng_nexus_font_data.c src/nexus/ng_nexus_3d.c src/nexus/ng_nexus_gpu_gles.c src/nexus/ng_nexus_gpu_vulkan.c src/nexus/ng_nexus_window_term.c
 BINDIR = bin
 TARGET = $(BINDIR)/ng
 OBJDIR = build
@@ -148,6 +148,7 @@ test: $(TMPRUN)
 	@$(TMPRUN) executar testes/30_print_avancado.ng
 	@$(TMPRUN) executar testes/31_info_diag.ng
 	@$(TMPRUN) executar testes/32_correcoes.ng
+	@$(TMPRUN) executar testes/34_oop_lua.ng
 	@$(TMPRUN) testes/01_ola_mundo.ng
 	@$(TMPRUN) exe testes/01_ola_mundo.ng
 	@echo "== Todos os testes concluidos com sucesso! =="
@@ -164,6 +165,9 @@ test-json: $(TMPRUN)
 test-print: $(TMPRUN)
 	@bash testes/test_print.sh $(TMPRUN)
 
+test-audio: $(TMPRUN)
+	@bash testes/test_audio.sh $(TMPRUN)
+
 test-cli: $(TMPRUN)
 	@bash testes/test_cli.sh $(TMPRUN)
 
@@ -179,7 +183,7 @@ test-cobrinha: $(TMPRUN)
 test-editor: $(TMPRUN)
 	@bash testes/test_editor.sh $(TMPRUN)
 
-test-all: test-loop test-sqlite test-json test-print test-cli test-graphics test-graphics-3d test-cobrinha test-editor
+test-all: test-loop test-sqlite test-json test-print test-audio test-cli test-graphics test-graphics-3d test-cobrinha test-editor
 
 bench: $(TMPRUN)
 	@$(TMPRUN) executar testes/bench_long.ng

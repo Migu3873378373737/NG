@@ -22,8 +22,17 @@ typedef enum {
     NG_AST_EXPR_FUNC,
     NG_AST_STMT_LOOP,
     NG_AST_EXPR_ARRAY,
-    NG_AST_EXPR_INDEX
+    NG_AST_EXPR_INDEX,
+    NG_AST_EXPR_TABLE_LITERAL,
+    NG_AST_EXPR_METHOD_CALL
 } NGAstNodeType;
+
+/* Entrada de um literal de tabela `{ ... }`:
+   field != NULL -> `campo = valor`; field == NULL -> valor posicional. */
+typedef struct NGTableLiteralEntry {
+    char* field;
+    struct NGAstNode* value;
+} NGTableLiteralEntry;
 
 typedef struct NGAstNode {
     NGAstNodeType type;
@@ -145,6 +154,20 @@ typedef struct NGAstNode {
             struct NGAstNode* target;
             struct NGAstNode* index;
         } index_expr;
+
+        struct {
+            NGTableLiteralEntry* entries;
+            size_t count;
+            size_t capacity;
+        } table_literal;
+
+        struct {
+            struct NGAstNode* receiver;
+            char* field;
+            struct NGAstNode** args;
+            size_t arg_count;
+            size_t arg_capacity;
+        } method_call;
     } as;
 } NGAstNode;
 

@@ -211,7 +211,7 @@ static bool execute_statement(NGInterpreter* interp, NGAstNode* node) {
                 return true;
             }
             NGValue field_val = eval_expression(interp, node->as.table_set.value);
-            ng_table_set(tbl_val.as.table, node->as.table_set.field, field_val);
+            ng_table_set_meta(tbl_val.as.table, node->as.table_set.field, field_val);
             if (owns_table) ng_val_free(&tbl_val);
             return true;
         }
@@ -388,7 +388,7 @@ static NGValue eval_expression(NGInterpreter* interp, NGAstNode* node) {
                     }
                 } else if (index.type == NG_VAL_STRING && index.as.string) {
                     NGValue field;
-                    if (ng_table_get(target.as.table, index.as.string, &field)) {
+                    if (ng_table_get_meta(target.as.table, index.as.string, &field)) {
                         result = ng_val_clone(&field);
                     }
                 }
@@ -492,6 +492,9 @@ static NGValue eval_expression(NGInterpreter* interp, NGAstNode* node) {
                     res = ng_val_bool(l.as.boolean == r.as.boolean);
                 } else if (l.type == NG_VAL_STRING && r.type == NG_VAL_STRING) {
                     res = ng_val_bool(strcmp(l.as.string, r.as.string) == 0);
+                } else if (l.type == NG_VAL_TABLE && r.type == NG_VAL_TABLE) {
+                    /* identidade da tabela, como no Lua */
+                    res = ng_val_bool(l.as.table == r.as.table);
                 } else {
                     res = ng_val_bool(false);
                 }
@@ -502,6 +505,8 @@ static NGValue eval_expression(NGInterpreter* interp, NGAstNode* node) {
                     res = ng_val_bool(l.as.boolean != r.as.boolean);
                 } else if (l.type == NG_VAL_STRING && r.type == NG_VAL_STRING) {
                     res = ng_val_bool(strcmp(l.as.string, r.as.string) != 0);
+                } else if (l.type == NG_VAL_TABLE && r.type == NG_VAL_TABLE) {
+                    res = ng_val_bool(l.as.table != r.as.table);
                 } else {
                     res = ng_val_bool(true);
                 }
@@ -516,11 +521,79 @@ static NGValue eval_expression(NGInterpreter* interp, NGAstNode* node) {
             NGValue result = ng_val_null();
             if (tbl.type == NG_VAL_TABLE && tbl.as.table) {
                 NGValue field_val;
-                if (ng_table_get(tbl.as.table, node->as.table_get.field, &field_val)) {
+                if (ng_table_get_meta(tbl.as.table, node->as.table_get.field, &field_val)) {
                     result = ng_val_clone(&field_val);
                 }
             }
             ng_val_free(&tbl);
+            return result;
+        }
+
+        case NG_AST_EXPR_TABLE_LITERAL: {
+            size_t n = node->as.table_literal.count;
+            NGTable* tabela = ng_table_new(n > 0 ? n : 8);
+            if (!tabela) return ng_val_null();
+            long long pos = 0;
+            bool so_posicional = n > 0;
+            for (size_t i = 0; i < n; i++) {
+                NGTableLiteralEntry* e = &node->as.table_literal.entries[i];
+                NGValue v = eval_expression(interp, e->value);
+                if (e->field && e->field[0] != '\0') {
+                    ng_table_set(tabela, e->field, v);
+                    so_posicional = false;
+                } else {
+                    char key[32];
+                    ng_table_set(tabela, ng_index_key(pos++, key, sizeof(key)), v);
+                }
+            }
+            if (so_posicional) {
+                /* {1, 2, 3}: mesma forma das listas [ ... ] da NG */
+                ng_table_set(tabela, "_is_array", ng_val_bool(true));
+                ng_table_set(tabela, "length", ng_val_number((double)pos));
+            }
+            return ng_val_table(tabela);
+        }
+
+        case NG_AST_EXPR_METHOD_CALL: {
+            /* obj:metodo(args) -> obj.metodo(obj, args): receptor uma vez so. */
+            NGTable* prev_receiver = interp->receiver_table;
+            NGValue receptor = eval_expression(interp, node->as.method_call.receiver);
+            NGValue callee = ng_val_null();
+            if (receptor.type == NG_VAL_TABLE && receptor.as.table) {
+                interp->receiver_table = receptor.as.table;
+                NGValue campo;
+                if (ng_table_get_meta(receptor.as.table, node->as.method_call.field, &campo)) {
+                    callee = ng_val_clone(&campo);
+                }
+            }
+            size_t argc = node->as.method_call.arg_count;
+            NGValue* args = (NGValue*)malloc(sizeof(NGValue) * (argc + 1));
+            if (!args) {
+                ng_val_free(&callee);
+                ng_val_free(&receptor);
+                interp->receiver_table = prev_receiver;
+                return ng_val_null();
+            }
+            args[0] = ng_val_clone(&receptor);   /* self */
+            for (size_t i = 0; i < argc; i++) {
+                args[i + 1] = eval_expression(interp, node->as.method_call.args[i]);
+            }
+            NGValue result = ng_val_null();
+            if (callee.type == NG_VAL_FUNCTION || callee.type == NG_VAL_NATIVE_FUNC) {
+                result = ng_interp_call_func(interp, &callee, args, argc + 1);
+            } else {
+                char desc[256];
+                snprintf(desc, sizeof(desc), "O metodo '%s' nao existe ou nao e chamavel.",
+                         node->as.method_call.field);
+                ng_error_print(NG_ERR_UNDEFINED_FUNC, "Metodo Nao Encontrado",
+                               interp->current_file, node->line, node->column,
+                               desc, "Verifique o nome do metodo e a metatabela (__index).");
+            }
+            for (size_t i = 0; i < argc + 1; i++) ng_val_free(&args[i]);
+            free(args);
+            ng_val_free(&callee);
+            ng_val_free(&receptor);
+            interp->receiver_table = prev_receiver;
             return result;
         }
 
@@ -537,8 +610,8 @@ static NGValue eval_expression(NGInterpreter* interp, NGAstNode* node) {
                 if (receiver.type == NG_VAL_TABLE && receiver.as.table) {
                     interp->receiver_table = receiver.as.table;
                     NGValue field_val;
-                    if (ng_table_get(receiver.as.table,
-                                     callee_node->as.table_get.field, &field_val)) {
+                    if (ng_table_get_meta(receiver.as.table,
+                                          callee_node->as.table_get.field, &field_val)) {
                         callee = ng_val_clone(&field_val);
                     }
                 }
@@ -564,14 +637,36 @@ static NGValue eval_expression(NGInterpreter* interp, NGAstNode* node) {
             NGValue result = ng_val_null();
             bool called = false;
 
-            /* Tabela chamavel: __call / novo / Novo */
+            /* Tabela chamavel: __call / novo / Novo (chave direta) ou
+               __call vindo da metatabela (semantica do Lua: a tabela entra
+               como primeiro argumento). */
             if (callee.type == NG_VAL_TABLE && callee.as.table) {
                 NGValue call_method;
-                if (ng_table_get(callee.as.table, "__call", &call_method) ||
-                    ng_table_get(callee.as.table, "novo", &call_method) ||
-                    ng_table_get(callee.as.table, "Novo", &call_method)) {
+                bool achou = ng_table_get(callee.as.table, "__call", &call_method) ||
+                             ng_table_get(callee.as.table, "novo", &call_method) ||
+                             ng_table_get(callee.as.table, "Novo", &call_method);
+                bool prepend_self = false;
+                if (!achou && callee.as.table->metatable &&
+                    ng_table_get(callee.as.table->metatable, "__call", &call_method)) {
+                    achou = true;
+                    prepend_self = true;
+                }
+                if (achou) {
                     interp->receiver_table = callee.as.table;
-                    result = ng_interp_call_func(interp, &call_method, args, arg_count);
+                    if (prepend_self) {
+                        NGValue* tmp = (NGValue*)malloc(sizeof(NGValue) * (arg_count + 1));
+                        if (tmp) {
+                            tmp[0] = ng_val_clone(&callee);
+                            for (size_t k = 0; k < arg_count; k++) tmp[k + 1] = ng_val_clone(&args[k]);
+                            result = ng_interp_call_func(interp, &call_method, tmp, arg_count + 1);
+                            for (size_t k = 0; k < arg_count + 1; k++) ng_val_free(&tmp[k]);
+                            free(tmp);
+                        } else {
+                            result = ng_interp_call_func(interp, &call_method, args, arg_count);
+                        }
+                    } else {
+                        result = ng_interp_call_func(interp, &call_method, args, arg_count);
+                    }
                     called = true;
                 }
             }

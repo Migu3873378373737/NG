@@ -88,6 +88,28 @@ static void ast_call_push(NGAstNode* call, NGAstNode* arg) {
     call->as.call_expr.args[call->as.call_expr.arg_count++] = arg;
 }
 
+static void ast_method_push(NGAstNode* call, NGAstNode* arg) {
+    if (call->as.method_call.arg_count == call->as.method_call.arg_capacity) {
+        size_t cap = call->as.method_call.arg_capacity ? call->as.method_call.arg_capacity * 2 : 4;
+        call->as.method_call.args = (NGAstNode**)realloc(
+            call->as.method_call.args, sizeof(NGAstNode*) * cap);
+        call->as.method_call.arg_capacity = cap;
+    }
+    call->as.method_call.args[call->as.method_call.arg_count++] = arg;
+}
+
+static void ast_table_literal_push(NGAstNode* lit, char* field, NGAstNode* value) {
+    if (lit->as.table_literal.count == lit->as.table_literal.capacity) {
+        size_t cap = lit->as.table_literal.capacity ? lit->as.table_literal.capacity * 2 : 4;
+        lit->as.table_literal.entries = (NGTableLiteralEntry*)realloc(
+            lit->as.table_literal.entries, sizeof(NGTableLiteralEntry) * cap);
+        lit->as.table_literal.capacity = cap;
+    }
+    NGTableLiteralEntry* e = &lit->as.table_literal.entries[lit->as.table_literal.count++];
+    e->field = field;
+    e->value = value;
+}
+
 static void ast_params_push(char*** params, size_t* count, size_t* capacity, char* name) {
     if (*count == *capacity) {
         size_t cap = *capacity ? *capacity * 2 : 4;
@@ -108,6 +130,46 @@ static void parse_call_arguments(NGParser* p, NGAstNode* call) {
                          "Esperado ')' apos os argumentos da funcao.",
                          "Feche os parenteses da chamada.");
     }
+}
+
+/* Chamada de metodo estilo Lua: obj:metodo(args...).
+   O receptor fica na AST e e avaliado UMA vez em tempo de execucao
+   (NG_AST_EXPR_METHOD_CALL): equivale a obj.metodo(obj, args...). */
+static NGAstNode* parse_colon_method(NGParser* p, NGAstNode* receiver) {
+    int line = receiver ? receiver->line : p->current.line;
+    int col = receiver ? receiver->column : p->current.column;
+    if (!match(p, NG_TOK_IDENTIFIER)) {
+        error_at_current(p, NG_ERR_SYNTAX, "Erro de Sintaxe",
+                         "Esperado nome do metodo apos ':'.",
+                         "Exemplo: objeto:metodo(argumentos).");
+        ng_ast_free(receiver);
+        return NULL;
+    }
+    NGAstNode* node = ng_ast_new(NG_AST_EXPR_METHOD_CALL, line, col);
+    node->as.method_call.receiver = receiver;
+    node->as.method_call.field = take_token_text(p);
+    node->as.method_call.args = NULL;
+    node->as.method_call.arg_count = 0;
+    node->as.method_call.arg_capacity = 0;
+
+    if (!match(p, NG_TOK_LPAREN)) {
+        error_at_current(p, NG_ERR_SYNTAX, "Erro de Sintaxe",
+                         "Esperado '(' apos o nome do metodo.",
+                         "Exemplo: objeto:metodo(argumentos).");
+        return node;
+    }
+    if (!check(p, NG_TOK_RPAREN)) {
+        do {
+            NGAstNode* arg = parse_expression(p);
+            if (arg) ast_method_push(node, arg);
+        } while (match(p, NG_TOK_COMMA));
+    }
+    if (!match(p, NG_TOK_RPAREN)) {
+        error_at_current(p, NG_ERR_SYNTAX, "Erro de Sintaxe",
+                         "Esperado ')' apos os argumentos do metodo.",
+                         "Feche os parenteses da chamada.");
+    }
+    return node;
 }
 
 static NGAstNode* parse_primary_base(NGParser* p) {
@@ -160,6 +222,48 @@ static NGAstNode* parse_primary_base(NGParser* p) {
             error_at_current(p, NG_ERR_SYNTAX, "Erro de Sintaxe",
                              "Esperado ']' apos os elementos da lista.",
                              "Feche a lista com ']'.");
+        }
+        return node;
+    }
+
+    /* Literal de tabela/objeto: { campo = expr, ["campo"] = expr, posicional } */
+    if (match(p, NG_TOK_LBRACE)) {
+        NGAstNode* node = ng_ast_new(NG_AST_EXPR_TABLE_LITERAL, line, col);
+        node->as.table_literal.entries = NULL;
+        node->as.table_literal.count = 0;
+        node->as.table_literal.capacity = 0;
+        while (!check(p, NG_TOK_RBRACE) && !check(p, NG_TOK_EOF)) {
+            NGAstNode* first = parse_expression(p);
+            if (!first) break;
+            char* field = NULL;
+            NGAstNode* value = first;
+            if (match(p, NG_TOK_ASSIGN)) {
+                if (first->type == NG_AST_EXPR_IDENTIFIER) {
+                    field = first->as.id_expr.name;
+                    first->as.id_expr.name = NULL;
+                    ng_ast_free(first);
+                } else if (first->type == NG_AST_EXPR_ARRAY &&
+                           first->as.array_expr.count == 1 &&
+                           first->as.array_expr.elements[0]->type == NG_AST_EXPR_LITERAL &&
+                           first->as.array_expr.elements[0]->as.literal_expr.value.type == NG_VAL_STRING) {
+                    field = strdup(first->as.array_expr.elements[0]->as.literal_expr.value.as.string);
+                    ng_ast_free(first);
+                } else {
+                    error_at_current(p, NG_ERR_SYNTAX, "Erro de Sintaxe",
+                                     "Chave invalida no literal de tabela.",
+                                     "Use identificador ou texto: { nome = 1 } ou { [\"nome\"] = 1 }.");
+                    ng_ast_free(first);
+                    break;
+                }
+                value = parse_expression(p);
+            }
+            ast_table_literal_push(node, field, value);
+            if (!match(p, NG_TOK_COMMA)) break;
+        }
+        if (!match(p, NG_TOK_RBRACE)) {
+            error_at_current(p, NG_ERR_SYNTAX, "Erro de Sintaxe",
+                             "Esperado '}' para fechar o literal de tabela.",
+                             "Feche com '}': { campo = valor }.");
         }
         return node;
     }
@@ -247,6 +351,11 @@ static NGAstNode* parse_postfix(NGParser* p, NGAstNode* node) {
                                  "Esperado ']' apos o indice.", "Feche o indice com ']'.");
             }
             node = access;
+            continue;
+        }
+
+        if (match(p, NG_TOK_COLON)) {
+            node = parse_colon_method(p, node);
             continue;
         }
 
@@ -486,25 +595,62 @@ static NGAstNode* parse_statement(NGParser* p) {
         return node;
     }
 
-    /* Funcao Nome(param1, param2) [ ... ] */
+    /* Funcao Nome(param1, param2) [ ... ]
+       Funcao Tabela.campo(param1) [ ... ]   metodo de tabela
+       Funcao Tabela:metodo(param1) [ ... ]  metodo com 'self' implicito */
     if (match(p, NG_TOK_KW_FUNCAO)) {
         if (!match(p, NG_TOK_IDENTIFIER)) {
             error_at_current(p, NG_ERR_SYNTAX, "Erro de Sintaxe", "Esperado nome apos 'Funcao'.", "Defina o nome da funcao.");
             return NULL;
         }
-        NGAstNode* node = ng_ast_new(NG_AST_STMT_FUNC, line, col);
-        node->as.func_stmt.name = take_token_text(p);
-        node->as.func_stmt.params = NULL;
-        node->as.func_stmt.param_count = 0;
-        node->as.func_stmt.param_capacity = 0;
+        NGAstNode* alvo = ng_ast_new(NG_AST_EXPR_IDENTIFIER, line, col);
+        alvo->as.id_expr.name = take_token_text(p);
+        bool metodo = false;
 
+        while (true) {
+            bool dois_pontos = false;
+            if (check(p, NG_TOK_COLON)) {
+                advance(p);
+                dois_pontos = true;
+            } else if (!match(p, NG_TOK_DOT)) {
+                break;
+            }
+            if (!match(p, NG_TOK_IDENTIFIER)) {
+                error_at_current(p, NG_ERR_SYNTAX, "Erro de Sintaxe",
+                                 "Esperado identificador de campo apos o separador.",
+                                 "Exemplo: Funcao Pessoa:falar() [ ... ]");
+                ng_ast_free(alvo);
+                return NULL;
+            }
+            NGAstNode* tg = ng_ast_new(NG_AST_EXPR_TABLE_GET, line, col);
+            tg->as.table_get.table = alvo;
+            tg->as.table_get.field = take_token_text(p);
+            alvo = tg;
+            if (dois_pontos) {
+                metodo = true;
+                break;
+            }
+        }
+
+        NGAstNode* fn = ng_ast_new(NG_AST_EXPR_FUNC, line, col);
+        fn->as.func_expr.name = NULL;
+        fn->as.func_expr.params = NULL;
+        fn->as.func_expr.param_count = 0;
+        fn->as.func_expr.param_capacity = 0;
+        if (metodo) {
+            /* self implicito: primeiro parametro, como no Lua */
+            ast_params_push(&fn->as.func_expr.params,
+                            &fn->as.func_expr.param_count,
+                            &fn->as.func_expr.param_capacity,
+                            strdup("self"));
+        }
         if (match(p, NG_TOK_LPAREN)) {
             if (!check(p, NG_TOK_RPAREN)) {
                 do {
                     if (match(p, NG_TOK_IDENTIFIER)) {
-                        ast_params_push(&node->as.func_stmt.params,
-                                        &node->as.func_stmt.param_count,
-                                        &node->as.func_stmt.param_capacity,
+                        ast_params_push(&fn->as.func_expr.params,
+                                        &fn->as.func_expr.param_count,
+                                        &fn->as.func_expr.param_capacity,
                                         take_token_text(p));
                     }
                 } while (match(p, NG_TOK_COMMA));
@@ -513,7 +659,32 @@ static NGAstNode* parse_statement(NGParser* p) {
                 error_at_current(p, NG_ERR_SYNTAX, "Erro de Sintaxe", "Esperado ')' na lista de parametros da funcao.", "Feche os parenteses.");
             }
         }
-        node->as.func_stmt.body = parse_block(p);
+        fn->as.func_expr.body = parse_block(p);
+
+        if (alvo->type == NG_AST_EXPR_TABLE_GET) {
+            NGAstNode* set = ng_ast_new(NG_AST_STMT_TABLE_SET, line, col);
+            set->as.table_set.table = alvo->as.table_get.table;
+            set->as.table_set.field = alvo->as.table_get.field;
+            set->as.table_set.value = fn;
+            fn->as.func_expr.name = strdup(set->as.table_set.field);
+            free(alvo);   /* apenas o no: os filhos foram transferidos */
+            return set;
+        }
+
+        /* Funcao global (comportamento original) */
+        NGAstNode* node = ng_ast_new(NG_AST_STMT_FUNC, line, col);
+        node->as.func_stmt.name = alvo->as.id_expr.name;
+        alvo->as.id_expr.name = NULL;
+        ng_ast_free(alvo);
+        node->as.func_stmt.params = fn->as.func_expr.params;
+        node->as.func_stmt.param_count = fn->as.func_expr.param_count;
+        node->as.func_stmt.param_capacity = fn->as.func_expr.param_capacity;
+        node->as.func_stmt.body = fn->as.func_expr.body;
+        fn->as.func_expr.params = NULL;
+        fn->as.func_expr.param_count = 0;
+        fn->as.func_expr.param_capacity = 0;
+        fn->as.func_expr.body = NULL;
+        ng_ast_free(fn);
         return node;
     }
 
@@ -586,57 +757,31 @@ static NGAstNode* parse_statement(NGParser* p) {
             return parse_postfix(p, call);
         }
 
-        /* Nome.campo... (com atribuicao em campo ou chamada de metodo) */
-        if (match(p, NG_TOK_DOT)) {
-            if (!match(p, NG_TOK_IDENTIFIER)) {
-                error_at_current(p, NG_ERR_SYNTAX, "Erro de Sintaxe",
-                                 "Esperado identificador de campo apos '.'.",
-                                 "Informe o campo.");
-                ng_ast_free(id_node);
-                return NULL;
-            }
-            char* field = take_token_text(p);
-
-            if (match(p, NG_TOK_ASSIGN)) {
-                NGAstNode* tset = ng_ast_new(NG_AST_STMT_TABLE_SET, line, col);
-                tset->as.table_set.table = id_node;
-                tset->as.table_set.field = field;
-                tset->as.table_set.value = parse_expression(p);
-                return tset;
-            }
-
-            NGAstNode* node = ng_ast_new(NG_AST_EXPR_TABLE_GET, line, col);
-            node->as.table_get.table = id_node;
-            node->as.table_get.field = field;
-
-            /* Nome.campo(...) — metodo chamado sobre o campo: TABLE_GET + CALL */
-            if (match(p, NG_TOK_LPAREN)) {
-                NGAstNode* call = ng_ast_new(NG_AST_EXPR_CALL, line, col);
-                call->as.call_expr.callee = node;
-                parse_call_arguments(p, call);
-                return parse_postfix(p, call);
-            }
-
-            while (match(p, NG_TOK_DOT)) {
+        /* Nome.campo / Nome:metodo(...) / atribuicao em campo */
+        NGAstNode* node = id_node;
+        bool tinha_dois_pontos = false;
+        while (true) {
+            if (match(p, NG_TOK_DOT)) {
                 if (!match(p, NG_TOK_IDENTIFIER)) {
                     error_at_current(p, NG_ERR_SYNTAX, "Erro de Sintaxe",
                                      "Esperado identificador de campo apos '.'.",
                                      "Informe o campo.");
-                    break;
+                    ng_ast_free(node);
+                    return NULL;
                 }
-                char* sub = take_token_text(p);
+                char* field = take_token_text(p);
 
                 if (match(p, NG_TOK_ASSIGN)) {
                     NGAstNode* tset = ng_ast_new(NG_AST_STMT_TABLE_SET, line, col);
                     tset->as.table_set.table = node;
-                    tset->as.table_set.field = sub;
+                    tset->as.table_set.field = field;
                     tset->as.table_set.value = parse_expression(p);
                     return tset;
                 }
 
                 NGAstNode* tg = ng_ast_new(NG_AST_EXPR_TABLE_GET, line, col);
                 tg->as.table_get.table = node;
-                tg->as.table_get.field = sub;
+                tg->as.table_get.field = field;
 
                 if (match(p, NG_TOK_LPAREN)) {
                     NGAstNode* call = ng_ast_new(NG_AST_EXPR_CALL, line, col);
@@ -645,11 +790,18 @@ static NGAstNode* parse_statement(NGParser* p) {
                     return parse_postfix(p, call);
                 }
                 node = tg;
+                continue;
             }
-            return node;
-        }
 
-        return id_node;
+            if (match(p, NG_TOK_COLON)) {
+                node = parse_colon_method(p, node);
+                tinha_dois_pontos = true;
+                continue;
+            }
+
+            break;
+        }
+        return tinha_dois_pontos ? parse_postfix(p, node) : node;
     }
 
     return parse_expression(p);

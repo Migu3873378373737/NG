@@ -1,4 +1,4 @@
-# Editor 3D — atalhos (NG 4.1)
+# Editor 3D — atalhos (NG 4.2)
 
 > Documentação completa do editor: [`EDITOR.md`](EDITOR.md).
 

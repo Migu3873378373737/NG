@@ -26,6 +26,8 @@
 #define PI_F 3.14159265358979323846f
 #define Z_INF 1.0e30f
 
+static void material_preset(NGNexusCtx* ctx, const char* tipo);
+
 /* ======================= Malha ======================= */
 
 typedef struct NGNexusMalha3D {
@@ -197,6 +199,12 @@ void ng_nexus_3d_init(NGNexusCtx* ctx) {
     ctx->malhas = NULL;
     ctx->malhas_cap = 0;
     ctx->malhas_uso = 0;
+    /* material padrao (sem override) */
+    memset(&ctx->mat, 0, sizeof(ctx->mat));
+    ctx->mat.cor = (NGNexusCor){255, 255, 255, 255};
+    ctx->mat.emissao_cor = (NGNexusCor){255, 255, 255, 255};
+    material_preset(ctx, "padrao");
+    ctx->mat.ativo = false;
     /* editor 3d: sombras + gizmo */
     ctx->sombra_sol.mapa.depth = NULL;
     ctx->sombra_sol.mapa.l = 0;
@@ -484,6 +492,239 @@ bool ng_nexus_culling3d(bool ativo) {
     if (!ctx) return false;
     ng_nexus_trava_lock(&ctx->trava);
     ctx->culling3d = ativo;
+    ng_nexus_trava_unlock(&ctx->trava);
+    return true;
+}
+
+/* ======================= Material 3D ======================= */
+
+static float mat_clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+static float mat_mix(float a, float b, float t) { return a + (b - a) * t; }
+
+/* Expoente especular a partir da rugosidade (mais liso = mais brilho). */
+static float mat_shininess_from_roughness(float rug) {
+    float sh = powf(2.0f, 10.0f * (1.0f - mat_clamp01(rug)));
+    if (sh < 2.0f) sh = 2.0f;
+    if (sh > 2048.0f) sh = 2048.0f;
+    return sh;
+}
+
+/* Recalcula os valores derivados usados pelo shading. */
+static void material_derivar(NGNexusCtx* ctx) {
+    NGNexusMaterial* m = &ctx->mat;
+    float cr = m->cor.r / 255.0f, cg = m->cor.g / 255.0f, cb = m->cor.b / 255.0f;
+
+    m->_shininess = mat_shininess_from_roughness(m->rugosidade);
+    m->_difusa = 1.0f - 0.8f * mat_clamp01(m->metalico);
+
+    float fresnel = (m->ior - 1.0f) / (m->ior + 1.0f);
+    fresnel = fresnel * fresnel;
+
+    m->_spec_k = 0.05f + m->especular * 0.55f + m->metalico * 0.5f +
+                 m->clearcoat * 0.4f + mat_clamp01(m->transmissao) * fresnel * 2.0f;
+    /* Metal tinge o especular com a cor base; dieletrico reflete branco. */
+    m->_spec_r = mat_mix(1.0f, cr, m->metalico);
+    m->_spec_g = mat_mix(1.0f, cg, m->metalico);
+    m->_spec_b = mat_mix(1.0f, cb, m->metalico);
+
+    m->_alfa_ef = mat_clamp01(m->alfa) * (1.0f - 0.75f * mat_clamp01(m->transmissao));
+
+    m->_emis_r = (m->emissao_cor.r / 255.0f) * m->emissao;
+    m->_emis_g = (m->emissao_cor.g / 255.0f) * m->emissao;
+    m->_emis_b = (m->emissao_cor.b / 255.0f) * m->emissao;
+
+    m->_rim = m->sheen * 0.5f + m->subsuperficie * 0.3f + m->clearcoat * 0.15f;
+}
+
+/* Presets inspirados nos shaders do Blender, mapeados ao rasterizador.
+   Nomes antigos ("vidro", "metal", "plastico", "madeira", "borracha",
+   "copo", "padrao") continuam validos com o mesmo significado. */
+static void material_preset(NGNexusCtx* ctx, const char* tipo) {
+    NGNexusMaterial* m = &ctx->mat;
+    const char* t = (tipo && *tipo) ? tipo : "padrao";
+    strncpy(m->tipo, t, sizeof(m->tipo) - 1);
+    m->tipo[sizeof(m->tipo) - 1] = 0;
+
+    /* Principled (padrao do Blender) */
+    m->metalico = 0.0f;
+    m->rugosidade = 0.5f;
+    m->ior = 1.45f;
+    m->alfa = 1.0f;
+    m->transmissao = 0.0f;
+    m->emissao = 0.0f;
+    m->emissao_cor = m->cor;
+    m->subsuperficie = 0.0f;
+    m->sheen = 0.0f;
+    m->clearcoat = 0.0f;
+    m->especular = 0.5f;
+
+    if (!strcmp(t, "difuso") || !strcmp(t, "diffuse")) {
+        m->rugosidade = 0.9f; m->especular = 0.0f;
+    } else if (!strcmp(t, "brilho") || !strcmp(t, "glossy")) {
+        m->rugosidade = 0.15f; m->especular = 1.0f;
+    } else if (!strcmp(t, "vidro") || !strcmp(t, "glass") || !strcmp(t, "copo")) {
+        m->transmissao = 0.9f; m->ior = 1.45f; m->rugosidade = 0.05f; m->especular = 0.8f;
+    } else if (!strcmp(t, "metal") || !strcmp(t, "metalico") || !strcmp(t, "metallic")) {
+        m->metalico = 1.0f; m->rugosidade = 0.25f; m->especular = 0.6f;
+    } else if (!strcmp(t, "plastico") || !strcmp(t, "plastic")) {
+        m->rugosidade = 0.3f; m->especular = 0.6f;
+    } else if (!strcmp(t, "madeira") || !strcmp(t, "wood")) {
+        m->rugosidade = 0.8f; m->especular = 0.15f;
+    } else if (!strcmp(t, "borracha") || !strcmp(t, "rubber")) {
+        m->rugosidade = 0.9f; m->especular = 0.05f;
+    } else if (!strcmp(t, "translucido") || !strcmp(t, "translucent")) {
+        m->alfa = 0.55f; m->rugosidade = 0.6f; m->sheen = 0.3f;
+    } else if (!strcmp(t, "emissivo") || !strcmp(t, "emission")) {
+        m->emissao = 1.0f; m->emissao_cor = m->cor; m->rugosidade = 0.6f;
+    } else if (!strcmp(t, "subsuperficie") || !strcmp(t, "subsurface") || !strcmp(t, "sss")) {
+        m->subsuperficie = 1.0f; m->rugosidade = 0.6f;
+    } else if (!strcmp(t, "toon")) {
+        m->rugosidade = 0.5f; m->especular = 0.2f;
+    } else if (!strcmp(t, "sheen") || !strcmp(t, "veludo")) {
+        m->sheen = 1.0f; m->rugosidade = 0.7f;
+    } else if (!strcmp(t, "clearcoat") || !strcmp(t, "verniz")) {
+        m->clearcoat = 1.0f; m->rugosidade = 0.1f; m->especular = 0.5f;
+    } else if (!strcmp(t, "refracao") || !strcmp(t, "refraction")) {
+        m->transmissao = 1.0f; m->ior = 1.6f; m->rugosidade = 0.0f; m->especular = 0.9f;
+    }
+    /* "principled", "padrao" ou desconhecido: Principled padrao */
+
+    material_derivar(ctx);
+}
+
+bool ng_nexus_material_definir(const char* tipo, NGNexusCor cor) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    ng_nexus_init();
+    if (!ctx) return false;
+    ng_nexus_trava_lock(&ctx->trava);
+    ctx->mat.ativo = true;
+    ctx->mat.cor = cor;
+    if (cor.a != 255) ctx->mat.alfa = (float)cor.a / 255.0f;
+    material_preset(ctx, tipo);
+    ng_nexus_trava_unlock(&ctx->trava);
+    return true;
+}
+
+bool ng_nexus_material_cor(NGNexusCor cor) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    ng_nexus_init();
+    if (!ctx) return false;
+    ng_nexus_trava_lock(&ctx->trava);
+    if (!ctx->mat.ativo) {
+        ctx->mat.ativo = true;
+        material_preset(ctx, "padrao");
+    }
+    ctx->mat.cor = cor;
+    if (cor.a != 255) ctx->mat.alfa = (float)cor.a / 255.0f;
+    material_derivar(ctx);
+    ng_nexus_trava_unlock(&ctx->trava);
+    return true;
+}
+
+bool ng_nexus_material_parametro(const char* nome, float valor) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    ng_nexus_init();
+    if (!ctx || !nome) return false;
+    ng_nexus_trava_lock(&ctx->trava);
+    if (!ctx->mat.ativo) {
+        ctx->mat.ativo = true;
+        material_preset(ctx, "padrao");
+    }
+    NGNexusMaterial* m = &ctx->mat;
+    bool ok = true;
+    if (!strcmp(nome, "metalico") || !strcmp(nome, "metallic")) {
+        m->metalico = mat_clamp01(valor);
+    } else if (!strcmp(nome, "rugosidade") || !strcmp(nome, "roughness")) {
+        m->rugosidade = mat_clamp01(valor);
+    } else if (!strcmp(nome, "ior")) {
+        if (valor < 1.0f || valor > 3.0f) ok = false; else m->ior = valor;
+    } else if (!strcmp(nome, "alfa") || !strcmp(nome, "alpha")) {
+        m->alfa = mat_clamp01(valor);
+    } else if (!strcmp(nome, "transmissao") || !strcmp(nome, "transmission")) {
+        m->transmissao = mat_clamp01(valor);
+    } else if (!strcmp(nome, "emissao") || !strcmp(nome, "emission")) {
+        if (valor < 0.0f) ok = false; else m->emissao = valor;
+    } else if (!strcmp(nome, "subsuperficie") || !strcmp(nome, "subsurface") || !strcmp(nome, "sss")) {
+        m->subsuperficie = mat_clamp01(valor);
+    } else if (!strcmp(nome, "sheen")) {
+        m->sheen = mat_clamp01(valor);
+    } else if (!strcmp(nome, "clearcoat")) {
+        m->clearcoat = mat_clamp01(valor);
+    } else if (!strcmp(nome, "especular") || !strcmp(nome, "specular")) {
+        m->especular = mat_clamp01(valor);
+    } else {
+        ok = false;
+    }
+    if (ok) material_derivar(ctx);
+    ng_nexus_trava_unlock(&ctx->trava);
+    return ok;
+}
+
+bool ng_nexus_material_emissao(NGNexusCor cor, float forca) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    ng_nexus_init();
+    if (!ctx) return false;
+    ng_nexus_trava_lock(&ctx->trava);
+    if (!ctx->mat.ativo) {
+        ctx->mat.ativo = true;
+        material_preset(ctx, "padrao");
+    }
+    ctx->mat.emissao_cor = cor;
+    ctx->mat.emissao = forca < 0.0f ? 0.0f : forca;
+    material_derivar(ctx);
+    ng_nexus_trava_unlock(&ctx->trava);
+    return true;
+}
+
+bool ng_nexus_material_limpar(void) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    ng_nexus_init();
+    if (!ctx) return false;
+    ng_nexus_trava_lock(&ctx->trava);
+    memset(&ctx->mat, 0, sizeof(ctx->mat));
+    ctx->mat.cor = (NGNexusCor){255, 255, 255, 255};
+    ctx->mat.emissao_cor = (NGNexusCor){255, 255, 255, 255};
+    material_preset(ctx, "padrao");
+    ctx->mat.ativo = false;
+    ng_nexus_trava_unlock(&ctx->trava);
+    return true;
+}
+
+bool ng_nexus_material_ativo(void) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    if (!ctx) return false;
+    ng_nexus_trava_lock(&ctx->trava);
+    bool a = ctx->mat.ativo;
+    ng_nexus_trava_unlock(&ctx->trava);
+    return a;
+}
+
+const char* ng_nexus_material_tipo(void) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    if (!ctx) return "padrao";
+    return ctx->mat.tipo; /* string estatica no ctx */
+}
+
+bool ng_nexus_material_info(NGNexusMaterialInfo* out) {
+    if (!out) return false;
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    if (!ctx) return false;
+    ng_nexus_trava_lock(&ctx->trava);
+    const NGNexusMaterial* m = &ctx->mat;
+    out->ativo = m->ativo;
+    out->tipo = m->tipo;
+    out->cor = m->cor;
+    out->metalico = m->metalico;
+    out->rugosidade = m->rugosidade;
+    out->ior = m->ior;
+    out->alfa = m->alfa;
+    out->transmissao = m->transmissao;
+    out->emissao = m->emissao;
+    out->emissao_cor = m->emissao_cor;
+    out->subsuperficie = m->subsuperficie;
+    out->sheen = m->sheen;
+    out->clearcoat = m->clearcoat;
+    out->especular = m->especular;
     ng_nexus_trava_unlock(&ctx->trava);
     return true;
 }
@@ -984,6 +1225,25 @@ static void put3d(NGNexusCtx* ctx, int x, int y, float z, uint8_t r, uint8_t g, 
         if (z >= ctx->zbuf[idx]) return;
         ctx->zbuf[idx] = z;
     }
+    /* Alpha do material (transmissao/vidro): blend src-over. Sem material
+       ativo, alpha = 255 e o caminho e identico ao anterior. */
+    uint32_t alfa = 255;
+    if (ctx->mat.ativo) {
+        float a = ctx->mat._alfa_ef;
+        if (a < 0.0f) a = 0.0f;
+        if (a > 1.0f) a = 1.0f;
+        alfa = (uint32_t)(a * 255.0f + 0.5f);
+    }
+    if (alfa == 0) return;
+    if (alfa < 255) {
+        uint32_t dst = ctx->fb[idx];
+        uint32_t dr = (dst >> 16) & 0xFFu, dg = (dst >> 8) & 0xFFu, db = dst & 0xFFu;
+        uint32_t nr = ((uint32_t)r * alfa + dr * (255u - alfa)) / 255u;
+        uint32_t ng2 = ((uint32_t)g * alfa + dg * (255u - alfa)) / 255u;
+        uint32_t nb = ((uint32_t)b * alfa + db * (255u - alfa)) / 255u;
+        ctx->fb[idx] = 0xFF000000u | (nr << 16) | (ng2 << 8) | nb;
+        return;
+    }
     /* pacote 0xAARRGGBB */
     ctx->fb[idx] = 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
 }
@@ -1163,6 +1423,32 @@ static void shade(NGNexusCtx* ctx, NGNexusMat4 modelo,
     /* Duas faces: normal sempre voltada para o observador. */
     if (v3_dot(n, V) < 0.0f) n = v3_scale(n, -1.0f);
 
+    /* Cor base: material ativo sobrescreve a cor do vertice/gerador. */
+    float base_r = v->r / 255.0f;
+    float base_g = v->g / 255.0f;
+    float base_b = v->b / 255.0f;
+    float spec_k = 0.3f;
+    float shininess = 32.0f;
+    float difusa = 1.0f;
+    float spec_r = 1.0f, spec_g = 1.0f, spec_b = 1.0f;
+    float emis_r = 0.0f, emis_g = 0.0f, emis_b = 0.0f;
+    float rim = 0.0f;
+    if (ctx->mat.ativo) {
+        base_r = ctx->mat.cor.r / 255.0f;
+        base_g = ctx->mat.cor.g / 255.0f;
+        base_b = ctx->mat.cor.b / 255.0f;
+        spec_k = ctx->mat._spec_k;
+        shininess = ctx->mat._shininess;
+        difusa = ctx->mat._difusa;
+        spec_r = ctx->mat._spec_r;
+        spec_g = ctx->mat._spec_g;
+        spec_b = ctx->mat._spec_b;
+        emis_r = ctx->mat._emis_r;
+        emis_g = ctx->mat._emis_g;
+        emis_b = ctx->mat._emis_b;
+        rim = ctx->mat._rim;
+    }
+
     /* 1. Luz Direcional (Sun Light) — WorldEnvironment / Directional Light */
     NGNexusVec3 L_sun = v3_norm(v3_scale(ctx->luz_dir, -1.0f));
     float ndl_sun = fmaxf(0.0f, v3_dot(n, L_sun));
@@ -1184,17 +1470,17 @@ static void shade(NGNexusCtx* ctx, NGNexusMat4 modelo,
             no_sol = sombra_testar(ctx, &ctx->sombra_sol, wp, ndl_sun, NULL, NULL, NULL);
         }
         if (!no_sol) {
-            float sun_f = ndl_sun * ctx->luz_intensidade;
+            float sun_f = ndl_sun * ctx->luz_intensidade * difusa;
             sr += sun_f * (ctx->luz_cor.r / 255.0f);
             sg += sun_f * (ctx->luz_cor.g / 255.0f);
             sb += sun_f * (ctx->luz_cor.b / 255.0f);
 
             /* Specular Sun Light (Blinn-Phong) */
             NGNexusVec3 H_sun = v3_norm(v3_add(L_sun, V));
-            float spec_sun = powf(fmaxf(0.0f, v3_dot(n, H_sun)), 32.0f) * 0.3f;
-            sr += spec_sun * (ctx->luz_cor.r / 255.0f);
-            sg += spec_sun * (ctx->luz_cor.g / 255.0f);
-            sb += spec_sun * (ctx->luz_cor.b / 255.0f);
+            float spec_sun = powf(fmaxf(0.0f, v3_dot(n, H_sun)), shininess) * spec_k;
+            sr += spec_sun * (ctx->luz_cor.r / 255.0f) * spec_r;
+            sg += spec_sun * (ctx->luz_cor.g / 255.0f) * spec_g;
+            sb += spec_sun * (ctx->luz_cor.b / 255.0f) * spec_b;
             lr += sr;
             lg += sg;
             lb += sb;
@@ -1228,21 +1514,30 @@ static void shade(NGNexusCtx* ctx, NGNexusMat4 modelo,
             }
         }
 
-        float f_diff = wrap_ndl * att * cone * l->intensidade;
+        float f_diff = wrap_ndl * att * cone * l->intensidade * difusa;
         NGNexusVec3 H = v3_norm(v3_add(L, V));
-        float f_spec = powf(fmaxf(0.0f, v3_dot(n, H)), 32.0f) * att * cone * l->intensidade * 0.4f;
+        float f_spec = powf(fmaxf(0.0f, v3_dot(n, H)), shininess) * att * cone * l->intensidade * (spec_k * 1.2f);
 
-        float total_f = f_diff + f_spec;
         /* Sombras (shadow mapping): luz local nao ilumina o que esta na sombra */
         if (ctx->sombra3d) {
             float dpt = 0, px2 = 0, py2 = 0;
             if (sombra_testar(ctx, &ctx->sombra_luz[i], wp, fmaxf(ndl, 0.0f), &dpt, &px2, &py2)) {
-                total_f = 0.0f;
+                f_diff = 0.0f;
+                f_spec = 0.0f;
             }
         }
-        lr += total_f * (l->cor.r / 255.0f);
-        lg += total_f * (l->cor.g / 255.0f);
-        lb += total_f * (l->cor.b / 255.0f);
+        lr += f_diff * (l->cor.r / 255.0f) + f_spec * (l->cor.r / 255.0f) * spec_r;
+        lg += f_diff * (l->cor.g / 255.0f) + f_spec * (l->cor.g / 255.0f) * spec_g;
+        lb += f_diff * (l->cor.b / 255.0f) + f_spec * (l->cor.b / 255.0f) * spec_b;
+    }
+
+    /* Sheen/subsurface: borda de Fresnel suave (aproximacao) */
+    if (rim > 0.0f) {
+        float f = 1.0f - fabsf(v3_dot(n, V));
+        f = f * f * f * rim;
+        lr += f;
+        lg += f;
+        lb += f;
     }
 
     /* ILUMINAÇÃO AMBIENTE MÍNIMA: nunca luz total 0 (objetos não ficam puros pretos) */
@@ -1251,15 +1546,18 @@ static void shade(NGNexusCtx* ctx, NGNexusMat4 modelo,
     if (lg < NG_AMB_MIN) lg = NG_AMB_MIN;
     if (lb < NG_AMB_MIN) lb = NG_AMB_MIN;
 
-    out_rgb[0] = (v->r / 255.0f) * lr;
-    out_rgb[1] = (v->g / 255.0f) * lg;
-    out_rgb[2] = (v->b / 255.0f) * lb;
+    out_rgb[0] = base_r * lr;
+    out_rgb[1] = base_g * lg;
+    out_rgb[2] = base_b * lb;
 
     /* tonemap (comprime highlights: sem blocos brancos estourados) + piso */
     const float NG_OUT_MIN = 0.02f;
-    out_rgb[0] = tomap(out_rgb[0]);
-    out_rgb[1] = tomap(out_rgb[1]);
-    out_rgb[2] = tomap(out_rgb[2]);
+    out_rgb[0] = tomap(out_rgb[0]) + emis_r;
+    out_rgb[1] = tomap(out_rgb[1]) + emis_g;
+    out_rgb[2] = tomap(out_rgb[2]) + emis_b;
+    if (out_rgb[0] > 1.0f) out_rgb[0] = 1.0f;
+    if (out_rgb[1] > 1.0f) out_rgb[1] = 1.0f;
+    if (out_rgb[2] > 1.0f) out_rgb[2] = 1.0f;
     if (out_rgb[0] < NG_OUT_MIN) out_rgb[0] = NG_OUT_MIN;
     if (out_rgb[1] < NG_OUT_MIN) out_rgb[1] = NG_OUT_MIN;
     if (out_rgb[2] < NG_OUT_MIN) out_rgb[2] = NG_OUT_MIN;

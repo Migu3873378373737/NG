@@ -1,0 +1,1134 @@
+# ============================================================================
+#  DOOM 1993 — port para a linguagem NG (Nexus Core / NG-Graphics)
+#
+#  Le o WAD shareware original (DOOM1.WAD) convertido por
+#  doom/ferramentas/wad_extrair.py em assets PNG + mapa.json.
+#
+#  Renderizador: BSP + raycast por coluna, paredes texturizadas, ceu, pisos,
+#  sprites (coisas) com oclusao por parede, arma, barra de status e portas.
+#
+#  Controles:
+#    W/S ou cima/baixo   andar
+#    A/D ou esq/dir      girar
+#    Shift               correr
+#    E                   usar (abrir porta)
+#    Espaco              atirar
+#    Q / Esc             sair
+#
+#  Execucao:
+#    ./ng executar doom/doom.ng
+#    NG_NEXUS_BACKEND=terminal ./ng executar doom/doom.ng
+#    NG_NEXUS_BACKEND=null NG_NEXUS_MAX_QUADROS=120 ./ng executar doom/doom.ng
+# ============================================================================
+
+Importar @graphics
+Importar @json
+Importar @fs
+Importar @math
+Importar @format
+Importar @env
+
+# ---------------------------------------------------------------- constantes
+TELA_L = 320
+TELA_A = 200
+ESCALA = 5            # fator de ampliacao da camera
+LARG   = 64           # buffer 3D interno (ampliado 4x pela camera)
+VISTA  = 34           # area 3D interna (42 * 4 = 168 px)
+ALTURA_3D = 168       # altura em pixels da area 3D na tela
+PROJ   = 32.0         # projecao horizontal (FOV 90 graus)
+HORIZ  = 17.0
+OLHO   = 41.0
+RAIO   = 16.0
+ALT_J  = 56.0
+BASE   = "doom/assets/"
+
+# ---------------------------------------------------------------- mapa
+M = JSON.Parse(FS.ReadFile(BASE + "mapa.json"))
+NL = JSON.Tamanho(M.l_v1)
+NS = JSON.Tamanho(M.s_fh)
+NTH = JSON.Tamanho(M.things)
+
+LV1 = M.l_v1
+LV2 = M.l_v2
+LFLAGS = M.l_flags
+LSPEC = M.l_special
+LTAG = M.l_tag
+LRIGHT = M.l_right
+LLEFT = M.l_left
+LAX = M.l_ax
+LAY = M.l_ay
+LBX = M.l_bx
+LBY = M.l_by
+LDX = M.l_dx
+LDY = M.l_dy
+LLEN = M.l_len
+
+SDXO = M.sd_xo
+SDYO = M.sd_yo
+SDTOP = M.sd_top
+SDBOT = M.sd_bot
+SDMID = M.sd_mid
+SDSEC = M.sd_sec
+
+SFH = M.s_fh
+SCH = M.s_ch
+SLIGHT = M.s_light
+SFR = M.s_fr
+SFG = M.s_fg
+SFB = M.s_fb
+SCR = M.s_cr
+SCG = M.s_cg
+SCB = M.s_cb
+SCEU = M.s_ceu
+
+# BSP
+NX = M.n_x
+NY = M.n_y
+NDX = M.n_dx
+NDY = M.n_dy
+NC0 = M.n_c0
+NC1 = M.n_c1
+SSN = M.ss_n
+SSF = M.ss_first
+SEGLINE = M.seg_line
+RAIZ = JSON.Tamanho(NX) - 1
+
+# grade de setores / colisao
+SGX0 = M.setores_grade.x0
+SGY0 = M.setores_grade.y0
+SGCEL = M.setores_grade.cel
+SGNX = M.setores_grade.nx
+SGNY = M.setores_grade.ny
+SGCELULAS = M.setgrid_celulas
+
+GGX0 = M.grade.x0
+GGY0 = M.grade.y0
+GGCEL = M.grade.cel
+GGNX = M.grade.nx
+GGNY = M.grade.ny
+GGCELULAS = M.grade_celulas
+
+CHAVES = M.chaves
+PROF = M.prof0
+COS = M.cosseno
+SEN = M.seno
+NANG = 4096
+
+# ---------------------------------------------------------------- estado
+PX = M.inicio.x
+PY = M.inicio.y
+ANG = 0
+PZ = 0.0
+SETOR = M.inicio.sec
+VIDA = 100
+MUNICAO = 50
+ARMA = 1
+DISPARO = 0
+BOB = 0.0
+CAMINHOU = 0.0
+TELA_QUADRO = 0
+
+# portas (ate 4 abertas simultaneas)
+D0S = -1
+D0Y = 0
+D0A = 0
+D1S = -1
+D1Y = 0
+D1A = 0
+D2S = -1
+D2Y = 0
+D2A = 0
+D3S = -1
+D3Y = 0
+D3A = 0
+
+# coisas mortas / ordenacao
+MORTO = JSON.Parse("{}")
+MORTO_N = 0
+
+# ---------------------------------------------------------------- inicializacao
+Função Piso(x) [
+    Se x >= 0 [
+        Y = x - (x % 1)
+    ] Senao [
+        Y = x - (x % 1) - 1
+    ]
+]
+
+ANG = M.inicio.ang * NANG / 360
+ANG = Piso(ANG + 0.5) % NANG
+
+Função Onda(x) [
+    i = Piso(x * 651.8986) % NANG
+    Se i < 0 [ i = i + NANG ]
+    Y = SEN[i]
+]
+
+Graphics.Configurar(TELA_L, TELA_A, "DOOM 1993 — NG", "cpu")
+Graphics.Abrir()
+
+# texturas de parede
+TEXID = JSON.Parse("{}")
+TEXW = JSON.Parse("{}")
+TEXH = JSON.Parse("{}")
+Loop tx in M.lista_texturas [
+    Id = Graphics.TexturaCarregar(BASE + "texturas/" + tx.nome + ".png")
+    Se Id > 0 [
+        JSON.Definir(TEXID, tx.nome, Id)
+        JSON.Definir(TEXW, tx.nome, tx.w)
+        JSON.Definir(TEXH, tx.nome, tx.h)
+    ]
+]
+
+# sprites
+SPRID = JSON.Parse("{}")
+SPRW = JSON.Parse("{}")
+SPRH = JSON.Parse("{}")
+Loop sp in M.lista_sprites [
+    Id = Graphics.TexturaCarregar(BASE + "sprites/" + sp.nome + ".png")
+    Se Id > 0 [
+        JSON.Definir(SPRID, sp.prefixo, Id)
+        JSON.Definir(SPRW, sp.prefixo, sp.w)
+        JSON.Definir(SPRH, sp.prefixo, sp.h)
+    ]
+]
+
+# HUD
+STBAR = Graphics.TexturaCarregar(BASE + "hud/STBAR.png")
+PISTOLA = Graphics.TexturaCarregar(BASE + "hud/sprites/PISGA0.png")
+PISTOLA2 = Graphics.TexturaCarregar(BASE + "hud/sprites/PISGB0.png")
+PISTOLA3 = Graphics.TexturaCarregar(BASE + "hud/sprites/PISGC0.png")
+PISTOLA4 = Graphics.TexturaCarregar(BASE + "hud/sprites/PISGD0.png")
+FOGO = Graphics.TexturaCarregar(BASE + "hud/sprites/PISFA0.png")
+
+DIG = JSON.Parse("{}")
+D = 0
+Enquanto D < 10 [
+    Ch = Format.Formatar(D, "inteiro")
+    Info = M.hud.fonte[Ch]
+    Se Info != Nulo [
+        Id = Graphics.TexturaCarregar(BASE + "hud/sprites/" + Info.nome + ".png")
+        Se Id > 0 [ JSON.Definir(DIG, Ch, Id) ]
+    ]
+    D = D + 1
+]
+
+# captura opcional de quadros (CI/demonstracao)
+CAPTURA = Env.Get("NG_DOOM_CAPTURA")
+CAPTURAR = false
+Se CAPTURA != Nulo [
+    Se CAPTURA != "" [ CAPTURAR = true ]
+]
+DBG = 0
+DBGE = Env.Get("NG_DOOM_DEBUG")
+Se DBGE != Nulo [
+    Se DBGE != "" [ DBG = 1 ]
+]
+SEMSPR = 0
+SEME = Env.Get("NG_DOOM_NOSP")
+Se SEME != Nulo [
+    Se SEME != "" [ SEMSPR = 1 ]
+]
+
+# depuracao/demonstracao: posicao e angulo iniciais
+DANG = Env.Get("NG_DOOM_ANG")
+Se DANG != Nulo [
+    Se DANG != "" [ ANG = Piso(JSON.Parse(DANG) * NANG / 360) % NANG ]
+]
+DPX = Env.Get("NG_DOOM_X")
+Se DPX != Nulo [
+    Se DPX != "" [ PX = JSON.Parse(DPX) ]
+]
+DPY = Env.Get("NG_DOOM_Y")
+Se DPY != Nulo [
+    Se DPY != "" [ PY = JSON.Parse(DPY) ]
+]
+
+Print "DOOM 1993 — NG"
+Print "Mapa:"
+Print M.nome
+Print "Texturas:"
+Print JSON.Tamanho(TEXID)
+Print "Sprites:"
+Print JSON.Tamanho(SPRID)
+
+# ============================================================================
+#  funcoes utilitarias
+# ============================================================================
+Função Minimo(a, b) [
+    Se a < b [ Y = a ] Senao [ Y = b ]
+]
+
+Função Maximo(a, b) [
+    Se a > b [ Y = a ] Senao [ Y = b ]
+]
+
+Função Cor(r, g, b) [
+    Se r < 0 [ r = 0 ]
+    Se r > 255 [ r = 255 ]
+    Se g < 0 [ g = 0 ]
+    Se g > 255 [ g = 255 ]
+    Se b < 0 [ b = 0 ]
+    Se b > 255 [ b = 255 ]
+    Y = Graphics.CorRGBA(Piso(r), Piso(g), Piso(b))
+]
+
+Função CeilSetor(s) [
+    C = SCH[s]
+    Se s == D0S [ C = D0Y ]
+    Se s == D1S [ C = D1Y ]
+    Se s == D2S [ C = D2Y ]
+    Se s == D3S [ C = D3Y ]
+    Y = C
+]
+
+Função SetorEm(x, y) [
+    gx = Piso((x - SGX0) / SGCEL)
+    gy = Piso((y - SGY0) / SGCEL)
+    Se gx < 0 [ gx = 0 ]
+    Se gy < 0 [ gy = 0 ]
+    Se gx >= SGNX [ gx = SGNX - 1 ]
+    Se gy >= SGNY [ gy = SGNY - 1 ]
+    Y = SGCELULAS[gy * SGNX + gx]
+]
+
+Função DistPontoLinha(x, y, li) [
+    dx = x - LAX[li]
+    dy = y - LAY[li]
+    sx = LDX[li]
+    sy = LDY[li]
+    L2 = sx * sx + sy * sy
+    Se L2 < 0.0001 [ Y = Math.Sqrt(dx * dx + dy * dy) ]
+    Senao [
+        t = (dx * sx + dy * sy) / L2
+        Se t < 0 [ t = 0 ]
+        Se t > 1 [ t = 1 ]
+        px = LAX[li] + t * sx
+        py = LAY[li] + t * sy
+        ex = x - px
+        ey = y - py
+        Y = Math.Sqrt(ex * ex + ey * ey)
+    ]
+]
+
+# ============================================================================
+#  raycast BSP (globais do feixe)
+# ============================================================================
+ROX = 0.0
+ROY = 0.0
+RDX = 0.0
+RDY = 0.0
+BT = 99999.0
+BLI = -1
+BSIDE = 0
+BU = 0.0
+BFS = 0
+BTIPO = 0
+BTOP = 0.0
+BBOT = 0.0
+BTEX = "-"
+BFH = 0
+BCH = 0
+BW = 2
+DID = 0
+DCOL = 0
+DSY = 0
+DSH = 1
+VISITAS = 0
+
+Função Considerar(li) [
+    sx = LDX[li]
+    sy = LDY[li]
+    den = RDX * sy - RDY * sx
+    ad = den
+    Se ad < 0 [ ad = -ad ]
+    Se ad > 0.00001 [
+        ax = LAX[li] - ROX
+        ay = LAY[li] - ROY
+        t = (ax * sy - ay * sx) / den
+        Se t > 0.5 [
+            Se t < BT [
+                u = (ax * RDY - ay * RDX) / den
+                Se u >= 0.0 [
+                    Se u <= 1.0 [
+                        # lado do feixe em relacao a linha
+                        cr = sx * (ROY - LAY[li]) - sy * (ROX - LAX[li])
+                        Lado = 0
+                        Se cr >= 0 [ Lado = 1 ]
+                        SdF = LRIGHT[li]
+                        SdB = LLEFT[li]
+                        Se Lado == 1 [
+                            SdF = LLEFT[li]
+                            SdB = LRIGHT[li]
+                        ]
+                        Se SdF >= 0 [
+                            Fs = SDSEC[SdF]
+                            Fh = SFH[Fs]
+                            Ch = CeilSetor(Fs)
+                            Blq = false
+                            Tipo = 0
+                            Ztop = Ch
+                            Zbot = Fh
+                            Tex = SDMID[SdF]
+                            Anc = 0
+                            Se SdB < 0 [
+                                Blq = true
+                            ] Senao [
+                                Bs = SDSEC[SdB]
+                                Bf = SFH[Bs]
+                                Bc = CeilSetor(Bs)
+                                AbT = Ch
+                                Se Bc < AbT [ AbT = Bc ]
+                                AbB = Fh
+                                Se Bf > AbB [ AbB = Bf ]
+                                Se PZ <= AbB + 0.5 [ Blq = true ]
+                                Se PZ >= AbT - 0.5 [ Blq = true ]
+                                Se Blq == false [
+                                    Mid = SDMID[SdF]
+                                    Se Mid != "-" [
+                                        Se Mid != "" [
+                                            Blq = true
+                                        ]
+                                    ]
+                                ]
+                                Se Blq == false [
+                                    Se Bf > Fh + 0.5 [
+                                        Blq = true
+                                        Tipo = 1
+                                        Ztop = Bf
+                                        Zbot = Fh
+                                        Tex = SDBOT[SdF]
+                                        Anc = 1
+                                    ]
+                                    Se Bc < Ch - 0.5 [
+                                        Blq = true
+                                        Tipo = 2
+                                        Ztop = Ch
+                                        Zbot = Bc
+                                        Tex = SDTOP[SdF]
+                                        Anc = 0
+                                    ]
+                                ]
+                                Se Blq == true [
+                                    Se Tipo == 0 [
+                                        Tex = SDMID[SdF]
+                                        Se Tex == "-" [ Tex = SDTOP[SdF] ]
+                                        Se Tex == "-" [ Tex = SDBOT[SdF] ]
+                                    ]
+                                ]
+                            ]
+                            Se Blq == true [
+                                BT = t
+                                BLI = li
+                                BSIDE = Lado
+                                BU = u
+                                BFS = Fs
+                                BTIPO = Tipo
+                                BTOP = Ztop
+                                BBOT = Zbot
+                                BTEX = Tex
+                                BFH = Fh
+                                BCH = Ch
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+]
+
+Função BSP(no) [
+    VISITAS = VISITAS + 1
+    Se VISITAS > 4000 [ Y = 0 ] Senao [
+    Se no >= 32768 [
+        Si = no - 32768
+        K = 0
+        N = SSN[Si]
+        Inic = SSF[Si]
+        Enquanto K < N [
+            Considerar(SEGLINE[Inic + K])
+            K = K + 1
+        ]
+    ] Senao [
+        px = NX[no]
+        py = NY[no]
+        ndx = NDX[no]
+        ndy = NDY[no]
+        cr = ndx * (ROY - py) - ndy * (ROX - px)
+        Perto = NC0[no]
+        Longe = NC1[no]
+        Se cr > 0 [
+            Perto = NC1[no]
+            Longe = NC0[no]
+        ]
+        BSP(Perto)
+        den = RDX * ndy - RDY * ndx
+        ad = den
+        Se ad < 0 [ ad = -ad ]
+        Se ad > 0.00001 [
+            ax = px - ROX
+            ay = py - ROY
+            tp = (ax * ndy - ay * ndx) / den
+            Se tp > 0 [
+                Se tp < BT [
+                    BSP(Longe)
+                ]
+            ]
+        ]
+    ]
+    ]
+]
+
+Função Raio(x) [
+    s = (x + 0.5) - LARG / 2.0
+    cosP = COS[ANG]
+    sinP = SEN[ANG]
+    RDX = cosP - sinP * (s / PROJ)
+    RDY = sinP + cosP * (s / PROJ)
+    ROX = PX
+    ROY = PY
+    BT = 99999.0
+    BLI = -1
+    BSIDE = 0
+    BTEX = "-"
+    BFS = -1
+    VISITAS = 0
+    BSP(RAIZ)
+    Y = BT
+]
+
+# Reaproveita a parede encontrada pela coluna ancora e apenas recalcula
+# distancia/textura para esta coluna. Evita refazer o BSP inteiro.
+Função Ajustar(x) [
+    s = (x + 0.5) - LARG / 2.0
+    cosP = COS[ANG]
+    sinP = SEN[ANG]
+    RDX = cosP - sinP * (s / PROJ)
+    RDY = sinP + cosP * (s / PROJ)
+    li = BLI
+    Se li >= 0 [
+        sx = LDX[li]
+        sy = LDY[li]
+        den = RDX * sy - RDY * sx
+        ad = den
+        Se ad < 0 [ ad = -ad ]
+        Se ad > 0.00001 [
+            ax = LAX[li] - PX
+            ay = LAY[li] - PY
+            t = (ax * sy - ay * sx) / den
+            u = (ax * RDY - ay * RDX) / den
+            Se u >= 0.0 [
+                Se u <= 1.0 [
+                    BT = t
+                    BU = u
+                ] Senao [
+                    BT = -1.0
+                ]
+            ] Senao [
+                BT = -1.0
+            ]
+        ]
+    ]
+    Y = BT
+]
+
+# ============================================================================
+#  colisao / movimento
+# ============================================================================
+Função Bloqueia(x, y) [
+    gx = Piso((x - GGX0) / GGCEL)
+    gy = Piso((y - GGY0) / GGCEL)
+    Blq = false
+    cy = gy - 1
+    Enquanto cy <= gy + 1 [
+        cx = gx - 1
+        Enquanto cx <= gx + 1 [
+            Se cx >= 0 [
+                Se cy >= 0 [
+                    Se cx < GGNX [
+                        Se cy < GGNY [
+                            Cel = GGCELULAS[cy * GGNX + cx]
+                            Loop li in Cel [
+                                Se Blq == false [
+                                    Se DistPontoLinha(x, y, li) < RAIO [
+                                        SdF = LRIGHT[li]
+                                        SdB = LLEFT[li]
+                                        Se SdB < 0 [ Blq = true ]
+                                        Se SdB >= 0 [
+                                            Fa = SDSEC[SdF]
+                                            Fb = SDSEC[SdB]
+                                            Bf = SFH[Fa]
+                                            Se SFH[Fb] > Bf [ Bf = SFH[Fb] ]
+                                            Bc = CeilSetor(Fa)
+                                            Se CeilSetor(Fb) < Bc [ Bc = CeilSetor(Fb) ]
+                                            Se Bc - Bf < ALT_J [ Blq = true ]
+                                            F1 = SFH[Fa]
+                                            F2 = SFH[Fb]
+                                            Dif = F1 - F2
+                                            Se Dif < 0 [ Dif = -Dif ]
+                                            Se Dif > 25 [ Blq = true ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+            cx = cx + 1
+        ]
+        cy = cy + 1
+    ]
+    Y = Blq
+]
+
+Função Mover(frente, lado) [
+    cosP = COS[ANG]
+    sinP = SEN[ANG]
+    dx = cosP * frente + sinP * lado
+    dy = sinP * frente - cosP * lado
+    nx = PX + dx
+    Se Bloqueia(nx, PY) == false [ PX = nx ]
+    ny = PY + dy
+    Se Bloqueia(PX, ny) == false [ PY = ny ]
+]
+
+# ============================================================================
+#  desenho
+# ============================================================================
+Função Ceu() [
+    y = 0
+    Enquanto y < VISTA [
+        f = y / VISTA
+        r = 18 + 46 * f
+        g = 22 + 52 * f
+        b = 42 + 78 * f
+        Graphics.Retangulo(0, y, LARG, 2, Cor(r, g, b))
+        y = y + 2
+    ]
+]
+
+Função DesenharParede(x, t, tex, ztop, zbot, ytop, ybot, anc, fs, sd) [
+    Se ybot > ytop [
+        Id = 0
+        Se tex != "-" [
+            Se tex != "" [
+                Id = TEXID[tex]
+            ]
+        ]
+        Se Id > 0 [
+            tw = TEXW[tex]
+            th = TEXH[tex]
+            u = BU + SDXO[sd]
+            Se BSIDE == 1 [ u = LLEN[BLI] - u ]
+            col = Piso(u) % tw
+            Se col < 0 [ col = col + tw ]
+            Se col >= tw [ col = col - tw ]
+            Se anc == 1 [
+                vt = th - (ztop - BFH)
+                vb = th - (zbot - BFH)
+            ] Senao [
+                vt = BCH - ztop
+                vb = BCH - zbot
+            ]
+            dv = vb - vt
+            Se dv < 0.5 [ dv = 0.5 ]
+            dy = ybot - ytop
+            # textura repete verticalmente a cada "th" unidades
+            base = Piso(vt / th) * th
+            k = base
+            guarda = 0
+            Enquanto k < vb [
+                Se guarda < 8 [
+                    a = vt
+                    Se k > a [ a = k ]
+                    b = k + th
+                    Se vb < b [ b = vb ]
+                    Se b > a + 0.2 [
+                        sy = Piso(a - k)
+                        sh = Piso(b - a)
+                        Se sh < 1 [ sh = 1 ]
+                        Se sy < 0 [ sy = 0 ]
+                        Se sy + sh > th [ sh = th - sy ]
+                        Se sh > 0 [
+                            ya = ytop + ((a - vt) / dv) * dy
+                            yb = ytop + ((b - vt) / dv) * dy
+                            Se yb > ya + 0.2 [
+                                Graphics.Sprite(Id, col, sy, 1, sh, x, ya, BW, yb - ya)
+                            ]
+                        ]
+                    ]
+                ]
+                k = k + th
+                guarda = guarda + 1
+            ]
+        ] Senao [
+            Graphics.Retangulo(x, ytop, BW, ybot - ytop, Cor(70, 70, 70))
+        ]
+    ]
+]
+
+Função Coluna(x, passo) [
+    t = 0.0
+    Se passo == 0 [
+        t = Raio(x)
+        JSON.Definir(PROF, CHAVES[x], t)
+        DID = 0
+        Se BFS >= 0 [
+            Se BTEX != "-" [ DID = TEXID[BTEX] ]
+            Se DID > 0 [
+                tw = TEXW[BTEX]
+                th = TEXH[BTEX]
+                u = BU
+                Se BSIDE == 1 [ u = 1.0 - u ]
+                DCOL = Piso(u * tw) % tw
+                Se DCOL < 0 [ DCOL = DCOL + tw ]
+                vt = BCH - BTOP
+                vb = BCH - BBOT
+                DSY = Piso(vt) % th
+                Se DSY < 0 [ DSY = DSY + th ]
+                DSH = Piso(vb - vt)
+                Se DSH < 1 [ DSH = 1 ]
+                Se DSY + DSH > th [ DSH = th - DSY ]
+            ]
+        ]
+    ] Senao [
+        t = BT
+    ]
+    Se t < 9000.0 [
+        Se BFS >= 0 [
+            ytop = HORIZ - (BTOP - PZ) * PROJ / t
+            ybot = HORIZ - (BBOT - PZ) * PROJ / t
+            Se ytop < 0 [ ytop = 0 ]
+            Se ybot > VISTA [ ybot = VISTA ]
+            Se ybot > ytop + 0.2 [
+                Se DID > 0 [
+                    Graphics.Sprite(DID, DCOL, DSY, 1, DSH, x, ytop, 1, ybot - ytop)
+                ] Senao [
+                    Graphics.Retangulo(x, ytop, 1, ybot - ytop, Cor(70, 70, 70))
+                ]
+            ]
+        ]
+    ]
+]
+
+Função DesenharCoisa(i) [
+    th = M.things[i]
+    pref = th.spr
+    Se pref != "" [
+        Se pref != "PLAY" [
+        Vivo = 0
+        Se MORTO_N > 0 [ Vivo = JSON.Obter(MORTO, Format.Formatar(i, "inteiro")) ]
+        Se Vivo == Nulo [
+            Id = SPRID[pref]
+            Se Id > 0 [
+                dx = th.x - PX
+                dy = th.y - PY
+                prof = dx * COSP + dy * SINP
+                Se prof > 1600.0 [ prof = 0.0 ]
+                Se prof > 12.0 [
+                    lat = dx * SINP - dy * COSP
+                    sx = LARG / 2.0 + lat * PROJ / prof
+                    sh = SPRH[pref]
+                    sw = SPRW[pref]
+                    wpx = sw * PROJ / prof
+                    Se sx + wpx / 2 > 0 [
+                        Se sx - wpx / 2 < LARG [
+                            S = th.sec
+                            Se S < 0 [ S = 0 ]
+                            fz = SFH[S]
+                            ybot = HORIZ - (fz - PZ) * PROJ / prof
+                            ytop = ybot - sh * PROJ / prof
+                            x0 = sx - wpx / 2
+                            xa = Piso(x0)
+                            Se xa < 0 [ xa = 0 ]
+                            xb = Piso(sx + wpx / 2)
+                            Se xb >= LARG [ xb = LARG - 1 ]
+                            xx = xa
+                            Enquanto xx <= xb [
+                                dw = PROF[CHAVES[xx - (xx % 12)]]
+                                Se prof < dw [
+                                    u = (xx - x0) / wpx
+                                    cx = Piso(u * sw)
+                                    Se cx < 0 [ cx = 0 ]
+                                    Se cx >= sw [ cx = sw - 1 ]
+                                    Graphics.Sprite(Id, cx, 0, 1, sh, xx, ytop, 1, ybot - ytop)
+                                ]
+                                xx = xx + 1
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        ]
+    ]
+]
+
+Função OrdenarCoisas() [
+    # insercao por distancia (mais longe primeiro)
+    Ord = M.ordem_coisas
+    N = NTH
+    i = 1
+    Enquanto i < N [
+        chave = Ord[i]
+        dx = M.things[chave].x - PX
+        dy = M.things[chave].y - PY
+        dk = dx * dx + dy * dy
+        j = i - 1
+        Enquanto j >= 0 [
+            atual = Ord[j]
+            ex = M.things[atual].x - PX
+            ey = M.things[atual].y - PY
+            da = ex * ex + ey * ey
+            Se da < dk [
+                JSON.Definir(Ord, CHAVES[j + 1], atual)
+                j = j - 1
+            ] Senao [
+                j = -1
+            ]
+        ]
+        JSON.Definir(Ord, CHAVES[j + 1], chave)
+        i = i + 1
+    ]
+    Y = Ord
+]
+
+Função Numero(x, y, n, cor) [
+    Txt = Format.Formatar(Piso(n), "inteiro")
+    c = 0
+    Enquanto c < 3 [
+        cx = c
+        Se cx < JSON.Tamanho(Txt) [
+            Ch = Txt[cx]
+            Id = DIG[Ch]
+            Se Id != Nulo [
+                Dim = Graphics.TexturaDimensoes(Id)
+                Graphics.Sprite(Id, 0, 0, Dim.largura, Dim.altura, x + cx * 9, y, Dim.largura, Dim.altura)
+            ]
+        ]
+        c = c + 1
+    ]
+]
+
+# ============================================================================
+#  portas / uso / tiro
+# ============================================================================
+Função EhPorta(s) [
+    R = false
+    Se s == 1 [ R = true ]
+    Se s == 26 [ R = true ]
+    Se s == 27 [ R = true ]
+    Se s == 28 [ R = true ]
+    Se s == 31 [ R = true ]
+    Se s == 32 [ R = true ]
+    Se s == 33 [ R = true ]
+    Se s == 34 [ R = true ]
+    Se s == 117 [ R = true ]
+    Se s == 118 [ R = true ]
+    Y = R
+]
+
+Função AlvoPorta(sec) [
+    Alvo = SFH[sec] + 96
+    i = 0
+    Enquanto i < NL [
+        A = SDSEC[LRIGHT[i]]
+        B = -1
+        Se LLEFT[i] >= 0 [ B = SDSEC[LLEFT[i]] ]
+        Outro = -1
+        Se A == sec [ Outro = B ]
+        Se B == sec [ Outro = A ]
+        Se Outro >= 0 [
+            C = CeilSetor(Outro) - 4
+            Se C < Alvo [ Alvo = C ]
+        ]
+        i = i + 1
+    ]
+    Se Alvo < SFH[sec] + 8 [ Alvo = SFH[sec] + 8 ]
+    Y = Alvo
+]
+
+Função AbrirPorta(sec) [
+    Alvo = AlvoPorta(sec)
+    Se D0S == -1 [
+        D0S = sec
+        D0Y = CeilSetor(sec)
+        D0A = Alvo
+    ] Senao [
+        Se D1S == -1 [
+            D1S = sec
+            D1Y = CeilSetor(sec)
+            D1A = Alvo
+        ] Senao [
+            Se D2S == -1 [
+                D2S = sec
+                D2Y = CeilSetor(sec)
+                D2A = Alvo
+            ] Senao [
+                Se D3S == -1 [
+                    D3S = sec
+                    D3Y = CeilSetor(sec)
+                    D3A = Alvo
+                ]
+            ]
+        ]
+    ]
+]
+
+Função Usar() [
+    Melhor = 9999.0
+    Escolha = -1
+    LadoEsc = 0
+    i = 0
+    cosP = COS[ANG]
+    sinP = SEN[ANG]
+    Enquanto i < NL [
+        ax = LAX[i] - PX
+        ay = LAY[i] - PY
+        d2 = ax * ax + ay * ay
+        Se d2 < 9216.0 [
+            d = Math.Sqrt(d2)
+            frente = ax * cosP + ay * sinP
+            Se frente > 0.2 [
+                Se d < Melhor [
+                    Se DistPontoLinha(PX + cosP * 24, PY + sinP * 24, i) < 40 [
+                        Melhor = d
+                        Escolha = i
+                        cr = LDX[i] * (PY - LAY[i]) - LDY[i] * (PX - LAX[i])
+                        LadoEsc = 0
+                        Se cr >= 0 [ LadoEsc = 1 ]
+                    ]
+                ]
+            ]
+        ]
+        i = i + 1
+    ]
+    Se Escolha >= 0 [
+        Esp = LSPEC[Escolha]
+        Se EhPorta(Esp) [
+            SdB = LRIGHT[Escolha]
+            Se LadoEsc == 0 [ SdB = LLEFT[Escolha] ]
+            Se SdB >= 0 [
+                AbrirPorta(SDSEC[SdB])
+            ]
+        ]
+    ]
+]
+
+Função AtualizarPortas() [
+    Se D0S >= 0 [
+        Se D0Y < D0A [
+            D0Y = D0Y + 2.0
+            Se D0Y > D0A [ D0Y = D0A ]
+        ]
+    ]
+    Se D1S >= 0 [
+        Se D1Y < D1A [
+            D1Y = D1Y + 2.0
+            Se D1Y > D1A [ D1Y = D1A ]
+        ]
+    ]
+    Se D2S >= 0 [
+        Se D2Y < D2A [
+            D2Y = D2Y + 2.0
+            Se D2Y > D2A [ D2Y = D2A ]
+        ]
+    ]
+    Se D3S >= 0 [
+        Se D3Y < D3A [
+            D3Y = D3Y + 2.0
+            Se D3Y > D3A [ D3Y = D3A ]
+        ]
+    ]
+]
+
+Função Atirar() [
+    Se MUNICAO > 0 [
+        MUNICAO = MUNICAO - 1
+        DISPARO = 6
+        # hitscan simples no centro da tela
+        Melhor = 999999.0
+        Alvo = -1
+        i = 0
+        cosP = COS[ANG]
+        sinP = SEN[ANG]
+        Enquanto i < NTH [
+            th = M.things[i]
+            Se th.spr != "" [
+                dx = th.x - PX
+                dy = th.y - PY
+                prof = dx * cosP + dy * sinP
+                lat = dx * sinP - dy * cosP
+                Se prof > 0 [
+                    Se Math.Abs(lat) < 40 [
+                        Se prof < Melhor [
+                            dw = Raio(LARG / 2)
+                            Se prof < dw [
+                                Melhor = prof
+                                Alvo = i
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+            i = i + 1
+        ]
+        Se Alvo >= 0 [
+            JSON.Definir(MORTO, Format.Formatar(Alvo, "inteiro"), 1)
+        ]
+    ]
+]
+
+# ============================================================================
+#  loop principal
+# ============================================================================
+Graphics.LimitarFPS(30)
+AnteriorE = false
+AnteriorEspaco = false
+ORD_CACHE = M.ordem_coisas
+AnteriorQ = false
+
+Enquanto Graphics.Aberto() [
+    TELA_QUADRO = TELA_QUADRO + 1
+
+    # ---------------- input ----------------
+    Frente = 0.0
+    Lado = 0.0
+    Girar = 0.0
+    Vel = 4.0
+    Se Graphics.TeclaPressionada("shift") [ Vel = 6.5 ]
+    # W/S: frente/tras; A/D: deslocar; setas: mover e girar
+    Se Graphics.TeclaPressionada("w") [ Frente = Vel ]
+    Se Graphics.TeclaPressionada("cima") [ Frente = Vel ]
+    Se Graphics.TeclaPressionada("s") [ Frente = -Vel ]
+    Se Graphics.TeclaPressionada("baixo") [ Frente = -Vel ]
+    Se Graphics.TeclaPressionada("a") [ Lado = -Vel ]
+    Se Graphics.TeclaPressionada("d") [ Lado = Vel ]
+    Se Graphics.TeclaPressionada("esq") [ Girar = -42.0 ]
+    Se Graphics.TeclaPressionada("dir") [ Girar = 42.0 ]
+
+    Se Girar != 0 [
+        ANG = ANG + Girar
+        ANG = ANG % NANG
+        Se ANG < 0 [ ANG = ANG + NANG ]
+    ]
+
+    Se Frente != 0 [
+        Mover(Frente, 0.0)
+        CAMINHOU = CAMINHOU + 0.35
+    ]
+    Se Lado != 0 [
+        Mover(0.0, Lado)
+    ]
+
+    # setor / altura
+    S = SetorEm(PX, PY)
+    Se S >= 0 [ SETOR = S ]
+    PZ = SFH[SETOR] + OLHO + Onda(CAMINHOU) * 1.4
+    Se PZ < SFH[SETOR] + 8 [ PZ = SFH[SETOR] + 8 ]
+
+    # usar / atirar
+    E = Graphics.TeclaPressionada("e")
+    Se E == true [
+        Se AnteriorE == false [ Usar() ]
+    ]
+    AnteriorE = E
+
+    # F (ou Espaco) atira
+    Espaco = Graphics.TeclaPressionada("f")
+    Se Graphics.TeclaPressionada("espaco") [ Espaco = true ]
+    Se Espaco == true [
+        Se AnteriorEspaco == false [ Atirar() ]
+    ]
+    AnteriorEspaco = Espaco
+
+    Q = Graphics.TeclaPressionada("q")
+    Escape = Graphics.TeclaPressionada("esc")
+    Se Q == true [ Graphics.FecharJanela() ]
+    Se Escape == true [ Graphics.FecharJanela() ]
+
+    AtualizarPortas()
+
+    # ---------------- desenho 3D ----------------
+    Graphics.Camera(0, 0, ESCALA)
+    Graphics.Viewport(0, 0, TELA_L, ALTURA_3D)
+    Ceu()
+    # fundo de teto/piso uma unica vez (em vez de 1 retangulo por coluna)
+    luzP = SLIGHT[SETOR] / 255.0
+    escP = 0.28 + 0.72 * luzP
+    Se SCEU[SETOR] != 0 [
+        Graphics.Retangulo(0, 0, LARG, HORIZ, Cor(SCR[SETOR] * escP, SCG[SETOR] * escP, SCB[SETOR] * escP))
+    ]
+    Graphics.Retangulo(0, HORIZ, LARG, VISTA - HORIZ, Cor(SFR[SETOR] * escP, SFG[SETOR] * escP, SFB[SETOR] * escP))
+
+    X = 0
+    Enquanto X < LARG [
+        Coluna(X, X % 12)
+        X = X + 1
+    ]
+
+    COSP = COS[ANG]
+    SINP = SEN[ANG]
+    Se SEMSPR == 0 [
+        Se TELA_QUADRO % 6 == 0 [ ORD_CACHE = OrdenarCoisas() ]
+        Ord = ORD_CACHE
+        K = 0
+        Enquanto K < NTH [
+            DesenharCoisa(Ord[K])
+            K = K + 1
+        ]
+    ]
+
+    # arma
+    Graphics.CameraResetar()
+    Graphics.Viewport(0, 0, TELA_L, ALTURA_3D)
+    Se PISTOLA > 0 [
+        bob = Onda(CAMINHOU * 1.6) * 3.0
+        arma = PISTOLA
+        Se DISPARO == 5 [ arma = PISTOLA2 ]
+        Se DISPARO == 4 [ arma = PISTOLA3 ]
+        Se DISPARO == 3 [ arma = PISTOLA4 ]
+        Se DISPARO == 6 [ arma = PISTOLA4 ]
+        dim = Graphics.TexturaDimensoes(arma)
+        aw = dim.largura
+        ah = dim.altura
+        ax = TELA_L / 2 - aw / 2
+        ay = ALTURA_3D - ah + 6 + bob
+        Graphics.Sprite(arma, 0, 0, aw, ah, ax, ay, aw, ah)
+        Se DISPARO > 0 [
+            Se FOGO > 0 [
+                df = Graphics.TexturaDimensoes(FOGO)
+                Graphics.Sprite(FOGO, 0, 0, df.largura, df.altura, ax + aw / 2 - df.largura / 2, ay - 4, df.largura, df.altura)
+            ]
+        ]
+    ]
+    Se DISPARO > 0 [ DISPARO = DISPARO - 1 ]
+
+    # mira simples
+    Graphics.Retangulo(TELA_L / 2 - 1, HORIZ * ESCALA - 1, 2, 2, Graphics.CorRGBA(255, 255, 255, 180))
+
+    # ---------------- HUD ----------------
+    Graphics.ViewportResetar()
+    Se STBAR > 0 [
+        Graphics.Sprite(STBAR, 0, 0, 320, 32, 0, 168, 320, 32)
+    ]
+    Numero(36, 174, MUNICAO, 0)
+    Numero(164, 174, VIDA, 0)
+    Graphics.Texto(4, 4, "NG-DOOM E1M1", "branco", 1)
+    Graphics.Texto(250, 4, "FPS " + Format.Formatar(Piso(Graphics.FPS()), "inteiro"), "amarelo", 1)
+
+    # ---------------- captura ----------------
+    Se CAPTURAR == true [
+        Se TELA_QUADRO == 20 [ Graphics.SalvarFrame(CAPTURA) ]
+        Se TELA_QUADRO == 60 [ Graphics.SalvarFrame(CAPTURA) ]
+    ]
+
+    Graphics.Atualizar()
+    Graphics.LimitarFPS(30)
+]
+
+Graphics.Fechar()
+Print "Fim — quadros:"
+Print TELA_QUADRO

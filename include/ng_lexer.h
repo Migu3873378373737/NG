@@ -36,6 +36,9 @@ typedef enum {
     NG_TOK_AT,            // '@'
     NG_TOK_DOT,           // '.'
     NG_TOK_COMMA,         // ','
+    NG_TOK_LBRACE,        // '{'
+    NG_TOK_RBRACE,        // '}'
+    NG_TOK_COLON,         // ':'
     
     // Operadores
     NG_TOK_PLUS,          // '+'

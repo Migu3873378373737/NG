@@ -102,6 +102,21 @@ void ng_ast_free(NGAstNode* node) {
             ng_ast_free(node->as.index_expr.target);
             ng_ast_free(node->as.index_expr.index);
             break;
+        case NG_AST_EXPR_TABLE_LITERAL:
+            for (size_t i = 0; i < node->as.table_literal.count; i++) {
+                free(node->as.table_literal.entries[i].field);
+                ng_ast_free(node->as.table_literal.entries[i].value);
+            }
+            free(node->as.table_literal.entries);
+            break;
+        case NG_AST_EXPR_METHOD_CALL:
+            ng_ast_free(node->as.method_call.receiver);
+            free(node->as.method_call.field);
+            for (size_t i = 0; i < node->as.method_call.arg_count; i++) {
+                ng_ast_free(node->as.method_call.args[i]);
+            }
+            free(node->as.method_call.args);
+            break;
     }
     free(node);
 }

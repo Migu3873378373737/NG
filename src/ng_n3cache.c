@@ -245,12 +245,14 @@ typedef struct {
     char* data;
     size_t size;
     size_t cap;
+    bool erro;           /* no nao serializavel: cache nao deve ser gravado */
 } N3Buf;
 
 static void buf_init(N3Buf* b) {
     b->cap = 1024;
     b->size = 0;
     b->data = (char*)malloc(b->cap);
+    b->erro = false;
 }
 
 static void buf_write(N3Buf* b, const void* src, size_t sz) {
@@ -424,7 +426,25 @@ static void serialize_ast(N3Buf* b, const NGAstNode* node) {
             serialize_ast(b, node->as.index_expr.target);
             serialize_ast(b, node->as.index_expr.index);
             break;
+        case NG_AST_EXPR_TABLE_LITERAL:
+            buf_write_u32(b, (uint32_t)node->as.table_literal.count);
+            for (size_t i = 0; i < node->as.table_literal.count; i++) {
+                buf_write_str(b, node->as.table_literal.entries[i].field);
+                serialize_ast(b, node->as.table_literal.entries[i].value);
+            }
+            break;
+        case NG_AST_EXPR_METHOD_CALL:
+            serialize_ast(b, node->as.method_call.receiver);
+            buf_write_str(b, node->as.method_call.field);
+            buf_write_u32(b, (uint32_t)node->as.method_call.arg_count);
+            for (size_t i = 0; i < node->as.method_call.arg_count; i++) {
+                serialize_ast(b, node->as.method_call.args[i]);
+            }
+            break;
         default:
+            /* Tipo sem serializacao: marca erro para nao gravar um stream
+               incompleto que corromperia a AST ao ser lido de volta. */
+            b->erro = true;
             break;
     }
 }
@@ -562,6 +582,29 @@ static NGAstNode* deserialize_ast(N3Reader* r) {
             node->as.index_expr.target = deserialize_ast(r);
             node->as.index_expr.index = deserialize_ast(r);
             break;
+        case NG_AST_EXPR_TABLE_LITERAL: {
+            uint32_t n = r_u32(r);
+            node->as.table_literal.count = n;
+            node->as.table_literal.capacity = n;
+            node->as.table_literal.entries = n ? (NGTableLiteralEntry*)calloc(n, sizeof(NGTableLiteralEntry)) : NULL;
+            for (uint32_t i = 0; i < n; i++) {
+                node->as.table_literal.entries[i].field = r_str(r);
+                node->as.table_literal.entries[i].value = deserialize_ast(r);
+            }
+            break;
+        }
+        case NG_AST_EXPR_METHOD_CALL: {
+            node->as.method_call.receiver = deserialize_ast(r);
+            node->as.method_call.field = r_str(r);
+            uint32_t ac = r_u32(r);
+            node->as.method_call.arg_count = ac;
+            node->as.method_call.arg_capacity = ac;
+            node->as.method_call.args = ac ? (NGAstNode**)malloc(sizeof(NGAstNode*) * ac) : NULL;
+            for (uint32_t i = 0; i < ac; i++) {
+                node->as.method_call.args[i] = deserialize_ast(r);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -577,13 +620,14 @@ bool n3_cache_store_ast(const char* filepath, const char* source, const NGAstNod
 
     N3Buf b;
     buf_init(&b);
-    buf_write(&b, "N3C1", 4);
+    buf_write(&b, "N3C2", 4);
     buf_write_str(&b, NG_VERSION);
     buf_write(&b, hash, 64);
 
     serialize_ast(&b, ast);
 
-    bool ok = n3_cache_store(filepath, b.data, b.size);
+    bool ok = false;
+    if (!b.erro) ok = n3_cache_store(filepath, b.data, b.size);
     free(b.data);
     return ok;
 }
@@ -600,7 +644,7 @@ NGAstNode* n3_cache_load_ast(const char* filepath, const char* source) {
     N3Reader r = { .data = data, .size = sz, .cursor = 0 };
     char magic[5] = {0};
     r_read(&r, magic, 4);
-    if (memcmp(magic, "N3C1", 4) != 0) {
+    if (memcmp(magic, "N3C2", 4) != 0) {
         free(data);
         n3_cache_remove_entry(filepath);
         return NULL;
@@ -631,6 +675,11 @@ NGAstNode* n3_cache_load_ast(const char* filepath, const char* source) {
     }
 
     NGAstNode* ast = deserialize_ast(&r);
+    /* Stream nao consumido por inteiro = AST incompleta: descarta. */
+    if (ast && r.cursor != r.size) {
+        ng_ast_free(ast);
+        ast = NULL;
+    }
     free(data);
     return ast;
 }

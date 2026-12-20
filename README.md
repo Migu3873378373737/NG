@@ -10,11 +10,29 @@
   <img src="docs/assets/nexus-core.png" alt="Nexus Core — motor gráfico da NG" width="260">
 </p>
 
-Linguagem de programação independente, com identidade sintática própria, interpretador nativo, AST modular e CLI construído em **C puro (padrão ISO C11)**. A versão atual é a **NG 4.1**, que amplia a **VM de bytecode**, consolida o motor gráfico **Nexus Core** e adiciona o **Editor 3D** escrito na própria linguagem.
+Linguagem de programação independente, com identidade sintática própria, interpretador nativo, AST modular e CLI construído em **C puro (padrão ISO C11)**. A versão atual é a **NG 4.2**, que adiciona **objetos orientados estilo Lua** à linguagem e **materiais estilo Blender** ao motor gráfico **Nexus Core**, mantendo tudo da 4.1 (VM de bytecode, Editor 3D e retrocompatibilidade).
 
 ---
 
-## Novidades da versão 4.1
+## Novidades da versão 4.2
+
+A versão 4.2 mantém a retrocompatibilidade com a 4.1 e adiciona:
+
+- **OOP estilo Lua na linguagem**: tabelas `{}`, métodos `obj:metodo()`,
+  `Funcao Classe:metodo()`, metatabelas (`setmetatable`, `__index`,
+  `__newindex`, `__call`) via `Importar @objeto`; igualdade de tabelas por
+  identidade.
+- **Materiais estilo Blender no Nexus Core**: tipos `principled`, `difuso`,
+  `brilho`, `vidro`, `metal`, `translucido`, `emissivo`, `subsuperficie`,
+  `toon`, `sheen`, `clearcoat`, `refracao` e parâmetros (metalico,
+  rugosidade, ior, alfa, transmissao, emissao, ...) — nomes antigos
+  continuam válidos.
+- **Módulo de áudio `@audio`** (`@som`, `@sound`): toca arquivos com o backend
+  nativo do sistema (Termux:API no Android; ALSA/PulseAudio no Linux), gera
+  WAV, fala texto (TTS) e grava pelo microfone quando disponível.
+- **`print` minúsculo** agora é aceito como `Print` (bug do REPL: antes virava
+  variável e nada era impresso).
+- **Versão 4.2** em CLI, REPL, `@info`, headers e documentação.
 
 A versão 4.1 reúne o trabalho mais recente do projeto. Resumo do que mudou:
 
@@ -176,7 +194,7 @@ cp bin/ng "$PREFIX/tmp/ng" && chmod +x "$PREFIX/tmp/ng"
 - Erros de léxico, sintaxe ou execução são exibidos sem encerrar o REPL.
 
 ```text
-NG v4.1
+NG v4.2
 REPL interativo. Digite 'sair' ou Ctrl+D para encerrar.
 > Nome = "Miguel"
 > Funcao Saudacao(N) [
@@ -422,7 +440,7 @@ Graphics.Fechar()
 ### Editor 3D (`editor.ng`)
 
 O editor de cenas 3D é um programa NG que usa a API `Graphics.*` e serve como
-demonstração completa do Nexus Core 4.1.
+demonstração completa do Nexus Core 4.2.
 
 ```bash
 ./bin/ng executar editor.ng

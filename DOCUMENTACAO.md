@@ -4,7 +4,7 @@
 > interpretador nativo escrito em **C puro (padrão ISO C11)**, AST modular e CLI
 > próprio.
 
-**Versão atual do engine:** `NG Language Engine v4.1 (C11 Native Runtime)`
+**Versão atual do engine:** `NG Language Engine v4.2 (C11 Native Runtime)`
 
 > 🎬 **Editor 3D**: [`EDITOR.md`](EDITOR.md) · atalhos em
 > [`ATALHOS_EDITOR.md`](ATALHOS_EDITOR.md).
@@ -467,6 +467,50 @@ Inc()
 Print Contador   # 2
 ```
 
+### 8.1 Objetos orientados (estilo Lua)
+
+A NG usa o modelo do Lua: **tabela = objeto**, e a herança de métodos vem de
+uma **metatabela**. `Importar @objeto` (aliases `@oop`, `@meta`) disponibiliza
+`setmetatable`, `getmetatable`, `rawget`, `rawset` e `type` como globais.
+
+- **Tabela literal**: `{ chave = valor, ["chave"] = valor, posicional, ... }`.
+  `{}` vazio; `{1, 2, 3}` vira lista (`_is_array` + `length`, índices 0-based).
+- **Métodos**: `Funcao Classe.metodo(self, ...)` (self explícito) ou
+  `Funcao Classe:metodo(...)` (self implícito, primeiro parâmetro).
+- **Chamada de método**: `obj:metodo(args)` equivale a
+  `obj.metodo(obj, args)`; o receptor é avaliado **uma única vez**.
+- **Herança**: `Classe.__index = Classe` para métodos em instâncias;
+  `setmetatable(Classe, { __index = Base })` herda da classe base.
+- **`__newindex`**: `t.campo = v` grava na tabela indicada se a chave não
+  existir em `t`. **`__call`**: `t(args)` chama `metatable(t).__call(t, args)`.
+- **Igualdade**: `==` entre tabelas compara **identidade** (mesma tabela), como
+  no Lua.
+- **Limitações**: `__index`/`__newindex` como função não são suportados (só
+  tabela); ciclos de referência (`Pessoa.__index = Pessoa`) não são coletados
+  porque o runtime usa contagem de referência, não GC.
+
+```ng
+Importar @objeto
+
+Pessoa = {}
+Pessoa.__index = Pessoa
+
+Funcao Pessoa.novo(nome, idade) [
+    self = setmetatable({}, Pessoa)
+    self.nome = nome
+    self.idade = idade
+    Y = self
+]
+
+Funcao Pessoa:falar() [
+    Print "Oi, eu sou " + self.nome
+]
+
+Ana = Pessoa.novo("Ana", 30)
+Ana:falar()          # Oi, eu sou Ana
+Print type(Ana)      # table
+```
+
 ---
 
 ## 9. Módulos nativos
@@ -474,7 +518,8 @@ Print Contador   # 2
 O loader nativo registra módulos com `@` interno (o `@` é removido para achar o
 registro). Módulos registrados incluem:
 
-- **Sistema**: `fs`, `path`, `os`, `env`, `process`, `thread`, `logger`, `sys`.
+- **Sistema**: `fs`, `path`, `os`, `env`, `process`, `thread`, `logger`, `sys`,
+  `audio`/`som`/`sound`.
 - **Dados**: `sqlite`, `sqlite3`, `json`, `csv`, `xml`, `yaml`, `toml`, `ini`,
   `cache`, `collections`.
 - **Internet**: `http`, `https`, `websocket`, `dns`, `proxy`, `reverse_proxy`,
@@ -632,6 +677,41 @@ Print Dobro.valor
 
 ---
 
+### 10.7 Áudio (`@audio`, `@som`, `@sound`)
+
+Reproduz som usando o áudio nativo do sistema, sem dependências de build:
+
+- **Linux (desktop)**: ALSA via `aplay`, PulseAudio via `paplay`, PipeWire
+  via `paplay`/`pw-play`, ou `ffplay`/`mpv`/`play`/`cvlc`.
+- **Termux/Android**: o kernel não expõe `/dev/snd` ao Termux; o caminho
+  nativo é o **Termux:API** (`pkg install termux-api` + app Termux:API):
+  `termux-media-player`, `termux-tts-speak`, `termux-microphone-record`.
+
+| Função | Efeito |
+|---|---|
+| `Audio.Disponivel()` | verdadeiro se há algum tocador no sistema |
+| `Audio.Backends()` | texto com os comandos encontrados (pode ser vazio) |
+| `Audio.Tocar(arquivo)` | toca um arquivo (WAV/MP3/OGG...) em segundo plano |
+| `Audio.GerarWav(caminho, freq, ms [,volume])` | gera um WAV (PCM 16-bit mono, 44100 Hz) com um tom senoidal |
+| `Audio.Tom(freq, ms [,volume])` | gera um tom temporário e toca |
+| `Audio.Falar(texto)` | fala o texto (`termux-tts-speak`, `espeak-ng`, `espeak`) |
+| `Audio.Parar()` | para a reprodução do `termux-media-player` |
+| `Audio.GravarIniciar(arquivo)` / `Audio.GravarParar()` | gravação via `termux-microphone-record` |
+| `Audio.Erro()` | último erro do subsistema de áudio |
+
+```ng
+Importar @audio
+Print Audio.Disponivel()
+Audio.GerarWav("tom.wav", 440, 500, 0.5)
+Audio.Tocar("tom.wav")
+```
+
+A reprodução não bloqueia o programa (fork duplo em POSIX). No Windows o
+módulo carrega, mas as funções de som retornam falso com mensagem em
+`Audio.Erro()`.
+
+---
+
 ## 11. Códigos de erro
 
 | Código | Erro |
@@ -677,7 +757,7 @@ Sugestão:
 ## 12. REPL interativo
 
 ```text
-NG v4.1
+NG v4.2
 REPL interativo. Digite 'sair' ou Ctrl+D para encerrar.
 > Nome = "Miguel"
 > Funcao Saudacao(N) [
@@ -894,6 +974,23 @@ Dynamic V, é exposto ao programador pelo módulo nativo `Graphics` (`Importar @
 A versão 4.1 consolida o trabalho recente do projeto. Esta seção serve como
 changelog público resumido.
 
+### 19.0 Versão 4.2 (atual)
+
+A 4.2 é retrocompatível com a 4.1 e adiciona:
+
+- **OOP estilo Lua**: `{}` (tabela literal), `obj:metodo()`, `Funcao Classe:metodo()`
+  (self implícito), `Funcao Classe.metodo(self, ...)`, `Importar @objeto` com
+  `setmetatable`/`getmetatable`/`rawget`/`rawset`/`type`, herança via `__index`,
+  `__newindex`, `__call` e `==` de tabelas por identidade.
+- **Materiais estilo Blender no Nexus Core**: tipos e parâmetros de material
+  (Principled, Diffuse, Glossy, Glass, Metallic, Translucent, Emission,
+  Subsurface, Toon, Sheen, Clearcoat, Refraction), com os nomes antigos
+  preservados. Veja `NG-GRAPHICS.md`.
+- **Versão 4.2** nos headers (`NG_VERSION`, `NG_REPL_VERSION`, `NG_NEXUS_VERSAO`),
+  CLI, REPL e `@info`.
+- O formato do cache N3 foi invalidado automaticamente (o hash inclui a versão);
+  nenhuma ação é necessária.
+
 ### 19.1 Execução
 
 - **Bytecode é o caminho padrão.** A AST é compilada uma vez para um chunk
@@ -982,7 +1079,7 @@ O funcionamento passo a passo do motor está em
 
 ### 19.5 Versão e documentação
 
-- Versão unificada em **4.1** no CLI, REPL, `@info`, headers (`NG_VERSION`,
+- Versão unificada em **4.2** no CLI, REPL, `@info`, headers (`NG_VERSION`,
   `NG_REPL_VERSION`, `NG_NEXUS_VERSAO`) e nesta documentação.
 - Documentações dedicadas: **NG-GRAPHICS.md**, **EDITOR.md** e
   **ATALHOS_EDITOR.md**.
@@ -1027,5 +1124,5 @@ software é fornecido **“como está”**, sem garantias de qualquer tipo.
 
 ---
 
-*Docs atualizadas para o engine **NG v4.1** — fonte: `src/`, `include/`,
+*Docs atualizadas para o engine **NG v4.2** — fonte: `src/`, `include/`,
 `testes/`, `editor.ng` e `Makefile` do repositório.*

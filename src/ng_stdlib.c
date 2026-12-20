@@ -181,7 +181,7 @@ static NGValue ng_sys_exit(NGInterpreter* interp, NGValue* args, size_t argc) {
 static void load_sys(NGInterpreter* interp) {
     NGTable* t = ng_table_new(8);
     ng_table_set(t, "Exit", ng_val_native_func("Exit", ng_sys_exit));
-    ng_table_set(t, "Version", ng_val_string("NG Language 4.1"));
+    ng_table_set(t, "Version", ng_val_string("NG Language 4.2"));
     ng_env_set(interp->globals, "Sys", ng_val_table(t));
 }
 
@@ -486,6 +486,87 @@ static void load_logger(NGInterpreter* interp) {
     ng_env_set(interp->globals, "Logger", ng_val_table(t));
 }
 
+/* ------------------------------------------------------------------ */
+/* Objetos orientados estilo Lua: metatabelas                         */
+/* ------------------------------------------------------------------ */
+
+static NGValue ng_meta_setmetatable(NGInterpreter* interp, NGValue* args, size_t argc) {
+    (void)interp;
+    if (argc < 1 || args[0].type != NG_VAL_TABLE || !args[0].as.table) return ng_val_null();
+    NGTable* alvo = args[0].as.table;
+    if (argc < 2 || args[1].type == NG_VAL_NULL) {
+        ng_table_set_metatable(alvo, NULL);
+    } else if (args[1].type == NG_VAL_TABLE && args[1].as.table) {
+        ng_table_set_metatable(alvo, args[1].as.table);
+    } else {
+        return ng_val_null();
+    }
+    ng_table_retain(alvo);
+    return ng_val_table(alvo);   /* devolve a propria tabela, como no Lua */
+}
+
+static NGValue ng_meta_getmetatable(NGInterpreter* interp, NGValue* args, size_t argc) {
+    (void)interp;
+    if (argc < 1 || args[0].type != NG_VAL_TABLE || !args[0].as.table) return ng_val_null();
+    NGTable* mt = args[0].as.table->metatable;
+    if (!mt) return ng_val_null();
+    ng_table_retain(mt);
+    return ng_val_table(mt);
+}
+
+static NGValue ng_meta_rawget(NGInterpreter* interp, NGValue* args, size_t argc) {
+    (void)interp;
+    if (argc < 2 || args[0].type != NG_VAL_TABLE || !args[0].as.table ||
+        args[1].type != NG_VAL_STRING || !args[1].as.string) {
+        return ng_val_null();
+    }
+    NGValue valor;
+    if (!ng_table_get(args[0].as.table, args[1].as.string, &valor)) return ng_val_null();
+    return ng_val_clone(&valor);
+}
+
+static NGValue ng_meta_rawset(NGInterpreter* interp, NGValue* args, size_t argc) {
+    (void)interp;
+    if (argc < 3 || args[0].type != NG_VAL_TABLE || !args[0].as.table ||
+        args[1].type != NG_VAL_STRING || !args[1].as.string) {
+        return ng_val_null();
+    }
+    ng_table_set(args[0].as.table, args[1].as.string, ng_val_clone(&args[2]));
+    ng_table_retain(args[0].as.table);
+    return ng_val_table(args[0].as.table);
+}
+
+static NGValue ng_meta_type(NGInterpreter* interp, NGValue* args, size_t argc) {
+    (void)interp;
+    if (argc < 1) return ng_val_string("nil");
+    switch (args[0].type) {
+        case NG_VAL_NULL:        return ng_val_string("nil");
+        case NG_VAL_BOOL:        return ng_val_string("boolean");
+        case NG_VAL_NUMBER:      return ng_val_string("number");
+        case NG_VAL_STRING:      return ng_val_string("string");
+        case NG_VAL_TABLE:       return ng_val_string("table");
+        case NG_VAL_FUNCTION:
+        case NG_VAL_NATIVE_FUNC: return ng_val_string("function");
+    }
+    return ng_val_string("nil");
+}
+
+static void load_meta(NGInterpreter* interp) {
+    NGTable* t = ng_table_new(8);
+    ng_table_set(t, "setmetatable", ng_val_native_func("setmetatable", ng_meta_setmetatable));
+    ng_table_set(t, "getmetatable", ng_val_native_func("getmetatable", ng_meta_getmetatable));
+    ng_table_set(t, "rawget", ng_val_native_func("rawget", ng_meta_rawget));
+    ng_table_set(t, "rawset", ng_val_native_func("rawset", ng_meta_rawset));
+    ng_table_set(t, "type", ng_val_native_func("type", ng_meta_type));
+    /* Tambem expostos como globais, iguais ao Lua. */
+    ng_env_set(interp->globals, "setmetatable", ng_val_native_func("setmetatable", ng_meta_setmetatable));
+    ng_env_set(interp->globals, "getmetatable", ng_val_native_func("getmetatable", ng_meta_getmetatable));
+    ng_env_set(interp->globals, "rawget", ng_val_native_func("rawget", ng_meta_rawget));
+    ng_env_set(interp->globals, "rawset", ng_val_native_func("rawset", ng_meta_rawset));
+    ng_env_set(interp->globals, "type", ng_val_native_func("type", ng_meta_type));
+    ng_env_set(interp->globals, "Objeto", ng_val_table(t));
+}
+
 void ng_stdlib_modules_register(void) {
     ng_native_module_register("fs", load_fs);
     ng_native_module_register("path", load_path);
@@ -513,4 +594,7 @@ void ng_stdlib_modules_register(void) {
     ng_native_module_register("process", load_process_thread);
     ng_native_module_register("thread", load_process_thread);
     ng_native_module_register("logger", load_logger);
+    ng_native_module_register("objeto", load_meta);
+    ng_native_module_register("oop", load_meta);
+    ng_native_module_register("meta", load_meta);
 }

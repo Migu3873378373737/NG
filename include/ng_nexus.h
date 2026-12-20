@@ -30,7 +30,7 @@
 extern "C" {
 #endif
 
-#define NG_NEXUS_VERSAO "4.1"
+#define NG_NEXUS_VERSAO "4.2"
 
 /* Limites de superficie (protecao de alocacao). */
 #define NG_NEXUS_DIM_MIN 16
@@ -256,6 +256,36 @@ bool ng_nexus_desenhar3d(int malha,
 /* Transformacao manual (extra): constroi matrix TRS. */
 NGNexusMat4 ng_nexus_mat4_trs(NGNexusVec3 pos, NGNexusVec3 rot_graus, NGNexusVec3 escala);
 bool ng_nexus_desenhar3d_matriz(int malha, NGNexusMat4 modelo);
+
+/* Material 3D (estado ativo aplicado ao desenhar), inspirado nos shaders do
+   Blender. Tipos: "principled"/"padrao", "difuso", "brilho" (glossy),
+   "vidro"/"glass"/"copo", "metal"/"metalico", "plastico", "madeira",
+   "borracha", "translucido", "emissivo", "subsuperficie"/"sss", "toon",
+   "sheen"/"veludo", "clearcoat"/"verniz", "refracao". Nomes desconhecidos
+   caem no Principled padrao (compatibilidade com versoes anteriores).
+   Cor define a cor base do objeto; alfa 0..255 (255=opaco). */
+bool ng_nexus_material_definir(const char* tipo, NGNexusCor cor);
+bool ng_nexus_material_cor(NGNexusCor cor);
+bool ng_nexus_material_limpar(void);
+bool ng_nexus_material_ativo(void);
+const char* ng_nexus_material_tipo(void);
+
+/* Parametros do Principled BSDF (0..1 salvo indicado):
+   "metalico", "rugosidade", "ior" (1..3), "alfa", "transmissao",
+   "emissao" (>=0), "subsuperficie", "sheen", "clearcoat", "especular". */
+bool ng_nexus_material_parametro(const char* nome, float valor);
+/* Cor + forca da emissao (Emission Color / Emission Strength). */
+bool ng_nexus_material_emissao(NGNexusCor cor, float forca);
+
+typedef struct {
+    bool ativo;
+    const char* tipo;
+    NGNexusCor cor;
+    float metalico, rugosidade, ior, alfa, transmissao, emissao;
+    NGNexusCor emissao_cor;
+    float subsuperficie, sheen, clearcoat, especular;
+} NGNexusMaterialInfo;
+bool ng_nexus_material_info(NGNexusMaterialInfo* out);
 
 /* ------------------------------------------------------------------ */
 /* Renderizador (CPU)                                                  */

@@ -70,7 +70,7 @@ Print Graphics.Estado()
 EOF
 
 OUT="$(rodar "$TMP/basico.ng")" || falhou "basico.ng (exit $?)"
-echo "$OUT" | grep -qx "4.0" || falhou "versao ($OUT)"
+echo "$OUT" | grep -qx "4.2" || falhou "versao ($OUT)"
 echo "$OUT" | grep -q "^true$" || falhou "configurar/abrir"
 echo "$OUT" | grep -qx "null" || falhou "backend headless"
 echo "$OUT" | grep -qx "cpu" || falhou "renderizador cpu"

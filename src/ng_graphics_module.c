@@ -1003,6 +1003,94 @@ static NGValue g_luzes_limpar3d(NGInterpreter* interp, NGValue* args, size_t arg
     return ng_val_bool(ng_nexus_luzes_limpar3d());
 }
 
+/* --- material 3D --- */
+static NGValue g_material_definir(NGInterpreter* interp, NGValue* args, size_t argc) {
+    const char* tipo = "padrao";
+    NGNexusCor cor = {255, 255, 255, 255};
+    if (argc >= 1) {
+        if (args[0].type == NG_VAL_STRING) tipo = args[0].as.string ? args[0].as.string : "padrao";
+        else { falha(interp, "MaterialDefinir", "Tipo deve ser texto (ex.: \"vidro\", \"metal\", \"copo\").", NULL); return ng_val_bool(false); }
+    }
+    if (argc >= 2 && !p_cor(interp, args, argc, 1, "MaterialDefinir", &cor)) return ng_val_null();
+    return ng_val_bool(ng_nexus_material_definir(tipo, cor));
+}
+
+static NGValue g_material_cor(NGInterpreter* interp, NGValue* args, size_t argc) {
+    NGNexusCor cor;
+    if (!p_cor(interp, args, argc, 0, "MaterialCor", &cor)) return ng_val_null();
+    return ng_val_bool(ng_nexus_material_cor(cor));
+}
+
+static NGValue g_material_limpar(NGInterpreter* interp, NGValue* args, size_t argc) {
+    (void)interp; (void)args; (void)argc;
+    return ng_val_bool(ng_nexus_material_limpar());
+}
+
+static NGValue g_material_ativo(NGInterpreter* interp, NGValue* args, size_t argc) {
+    (void)interp; (void)args; (void)argc;
+    return ng_val_bool(ng_nexus_material_ativo());
+}
+
+static NGValue g_material_tipo(NGInterpreter* interp, NGValue* args, size_t argc) {
+    (void)interp; (void)args; (void)argc;
+    return ng_val_string(ng_nexus_material_tipo());
+}
+
+static NGValue g_material_parametro(NGInterpreter* interp, NGValue* args, size_t argc) {
+    const char* nome = NULL;
+    double valor = 0.0;
+    if (!p_str(interp, args, argc, 0, "MaterialParametro", &nome)) return ng_val_null();
+    if (!p_num(interp, args, argc, 1, "MaterialParametro", &valor)) return ng_val_null();
+    if (!ng_nexus_material_parametro(nome, (float)valor)) {
+        falha(interp, "MaterialParametro",
+              "Parametro desconhecido ou fora da faixa.",
+              "Use: metalico, rugosidade, ior (1..3), alfa, transmissao, emissao (>=0), subsuperficie, sheen, clearcoat, especular.");
+        return ng_val_bool(false);
+    }
+    return ng_val_bool(true);
+}
+
+static NGValue g_material_emissao(NGInterpreter* interp, NGValue* args, size_t argc) {
+    NGNexusCor cor = {255, 255, 255, 255};
+    double forca = 1.0;
+    if (!p_cor(interp, args, argc, 0, "MaterialEmissao", &cor)) return ng_val_null();
+    if (argc >= 2 && !p_num(interp, args, argc, 1, "MaterialEmissao", &forca)) return ng_val_null();
+    if (forca < 0.0) forca = 0.0;
+    return ng_val_bool(ng_nexus_material_emissao(cor, (float)forca));
+}
+
+static NGValue g_material_info(NGInterpreter* interp, NGValue* args, size_t argc) {
+    (void)interp; (void)args; (void)argc;
+    NGNexusMaterialInfo info;
+    if (!ng_nexus_material_info(&info)) return ng_val_null();
+    NGTable* t = ng_table_new(20);
+    if (!t) return ng_val_null();
+    char hex[8];
+    snprintf(hex, sizeof(hex), "#%02x%02x%02x", info.cor.r, info.cor.g, info.cor.b);
+    ng_table_set(t, "tipo", ng_val_string(info.tipo ? info.tipo : "padrao"));
+    ng_table_set(t, "ativo", ng_val_bool(info.ativo));
+    ng_table_set(t, "cor", ng_val_string(hex));
+    ng_table_set(t, "alfa", ng_val_number(info.alfa));
+    ng_table_set(t, "metalico", ng_val_number(info.metalico));
+    ng_table_set(t, "rugosidade", ng_val_number(info.rugosidade));
+    ng_table_set(t, "ior", ng_val_number(info.ior));
+    ng_table_set(t, "transmissao", ng_val_number(info.transmissao));
+    ng_table_set(t, "emissao", ng_val_number(info.emissao));
+    ng_table_set(t, "subsuperficie", ng_val_number(info.subsuperficie));
+    ng_table_set(t, "sheen", ng_val_number(info.sheen));
+    ng_table_set(t, "clearcoat", ng_val_number(info.clearcoat));
+    ng_table_set(t, "especular", ng_val_number(info.especular));
+    return ng_val_table(t);
+}
+
+static NGValue g_material_tipos(NGInterpreter* interp, NGValue* args, size_t argc) {
+    (void)interp; (void)args; (void)argc;
+    return ng_val_string(
+        "padrao principled difuso brilho vidro glass copo metal metalico plastico "
+        "madeira borracha translucido emissivo subsuperficie sss toon sheen veludo "
+        "clearcoat verniz refracao");
+}
+
 static NGValue g_limpar3d(NGInterpreter* interp, NGValue* args, size_t argc) {
     NGNexusCor cor;
     if (!p_cor(interp, args, argc, 0, "Limpar3D", &cor)) return ng_val_null();
@@ -1298,6 +1386,16 @@ static void load_graphics(NGInterpreter* interp) {
     ng_table_set(t, "Gizmo3D", ng_val_native_func("Gizmo3D", g_gizmo3d));
     ng_table_set(t, "Limpar3D", ng_val_native_func("Limpar3D", g_limpar3d));
     ng_table_set(t, "LimparProfundidade", ng_val_native_func("LimparProfundidade", g_limpar_profundidade));
+    /* Material 3D */
+    ng_table_set(t, "MaterialDefinir", ng_val_native_func("MaterialDefinir", g_material_definir));
+    ng_table_set(t, "MaterialCor", ng_val_native_func("MaterialCor", g_material_cor));
+    ng_table_set(t, "MaterialLimpar", ng_val_native_func("MaterialLimpar", g_material_limpar));
+    ng_table_set(t, "MaterialAtivo", ng_val_native_func("MaterialAtivo", g_material_ativo));
+    ng_table_set(t, "MaterialTipo", ng_val_native_func("MaterialTipo", g_material_tipo));
+    ng_table_set(t, "MaterialParametro", ng_val_native_func("MaterialParametro", g_material_parametro));
+    ng_table_set(t, "MaterialEmissao", ng_val_native_func("MaterialEmissao", g_material_emissao));
+    ng_table_set(t, "MaterialInfo", ng_val_native_func("MaterialInfo", g_material_info));
+    ng_table_set(t, "MaterialTipos", ng_val_native_func("MaterialTipos", g_material_tipos));
     ng_table_set(t, "MalhaCriar", ng_val_native_func("MalhaCriar", g_malha_criar));
     ng_table_set(t, "MalhaCubo", ng_val_native_func("MalhaCubo", g_malha_cubo));
     ng_table_set(t, "MalhaEsfera", ng_val_native_func("MalhaEsfera", g_malha_esfera));

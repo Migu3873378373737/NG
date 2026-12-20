@@ -4,7 +4,7 @@
 >
 > Integração via Via 3 do Dynamic V — subsistema especializado, sem substituir Core 0 / Core 1.
 >
-> **Versão:** NG **4.1** · Nexus Core **4.1** (`NG_NEXUS_VERSAO`).
+> **Versão:** NG **4.2** · Nexus Core **4.2** (`NG_NEXUS_VERSAO`).
 
 <p align="center">
   <img src="docs/assets/nexus-core.png" alt="Nexus Core — By grupo kaliax. Linguagem de Programação NG, motor gráfico." width="260">
@@ -212,7 +212,7 @@ Graphics.Fechar()
 
 - Windows ARM64: não compilado (GDI/ARM64 via mingw não validado neste ambiente);
   roadmap.
-- GPU: **Vulkan e OpenGL ES** na 4.1 (seleção via `Configurar(..., "vulkan"|"opengl"|"auto")`).
+- GPU: **Vulkan e OpenGL ES** na 4.2 (seleção via `Configurar(..., "vulkan"|"opengl"|"auto")`).
   Ambos usam `dlopen` em runtime (loader Vulkan / `libEGL.so`+`libGLESv2.so`,
   sem headers nem link em tempo de build). Em Windows, as camadas GPU são
   stubs e o pedido cai para CPU com aviso honesto.
@@ -387,6 +387,32 @@ modelo (TRS: posicao + rotacao graus XYZ + escala)
 | `Graphics.MalhaCriar(vertices [,indices [,cor]])` | malha customizada; `vertices` = array plano `[x,y,z,...]`, `indices` = array de índices (vazio = sopa de triângulos); normais por face calculadas |
 | `Graphics.MalhaDestruir(id)` | libera a malha |
 | `Graphics.Desenhar3D(malha, x,y,z [,rx,ry,rz [,escala [,sy,sz]]])` | desenha; rotação em graus; escala uniforme ou `sx,sy,sz` |
+| `Graphics.MaterialDefinir(tipo [,cor])` | define o material ativo (estilo Blender); a cor base do objeto vem de `cor` |
+| `Graphics.MaterialCor(cor)` | troca só a cor do material ativo (ativa material se necessário) |
+| `Graphics.MaterialParametro(nome, valor)` | ajusta um parâmetro do Principled (ver abaixo) |
+| `Graphics.MaterialEmissao(cor [,forca])` | cor e força da emissão (padrão 1.0) |
+| `Graphics.MaterialInfo()` | tabela com o estado: `tipo`, `ativo`, `cor`, `alfa`, `metalico`, `rugosidade`, `ior`, `transmissao`, `emissao`, `subsuperficie`, `sheen`, `clearcoat`, `especular` |
+| `Graphics.MaterialTipos()` | texto com os nomes de material aceitos |
+| `Graphics.MaterialLimpar()` | remove o material ativo (volta à cor da malha) |
+| `Graphics.MaterialAtivo()` | verdadeiro se há material ativo |
+| `Graphics.MaterialTipo()` | nome do material ativo |
+
+**Tipos de material** (inspirados nos shaders do Blender, mapeados ao
+rasterizador por software): `principled`/`padrao`, `difuso`, `brilho`
+(glossy), `vidro`/`glass`/`copo`, `metal`/`metalico`, `plastico`, `madeira`,
+`borracha`, `translucido`, `emissivo`, `subsuperficie`/`sss`, `toon`,
+`sheen`/`veludo`, `clearcoat`/`verniz`, `refracao`. Nomes desconhecidos caem no
+Principled padrão (compatível com versões anteriores).
+
+**Parâmetros** (`MaterialParametro`): `metalico`, `rugosidade`, `ior` (1..3),
+`alfa`, `transmissao`, `emissao` (>= 0), `subsuperficie`, `sheen`,
+`clearcoat`, `especular` (0..1). Aceita nomes em português ou inglês.
+
+**Aproximações honestas** (rasterizador simples, sem path tracing): não há
+refração real, subsurface scattering real nem volumetria; esses tipos viram
+combinações de cor base, especular (Blinn-Phong), emissão, borda de Fresnel e
+transparência por alpha (blend src-over sem ordenação de triângulos). O
+z-buffer continua sendo gravado por fragmentos transparentes.
 
 **Primitivas 2D** (`Retangulo`, `Circulo`, `Linha`, `Triangulo`, `Texto`...)
 continuam funcionando em espaço de tela, **sem z-test**, inclusive por cima de
