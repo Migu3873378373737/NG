@@ -2,11 +2,13 @@
 # ----------------------------------------------------------------------------
 # Suporte a OpenGL para o NG-Graphics (Nexus Core) — motor 2D + 3D.
 #
-# O nucleo grafico da NG (Nexus Core) rasteriza 2D+3D por software (CPU) e
-# apresenta o frame com o renderizador OpenGL ES embutido
-# (src/nexus/ng_nexus_gpu_gles.c, via EGL/GLES2 em runtime); sem EGL/GLES,
-# o motor cai (com honestidade) para o renderizador CPU — a geometria 3D e
-# a API continuam iguais. Esta biblioteca expoe a API 3D sob OpenGL.*
+# O nucleo grafico da NG (Nexus Core) usa o renderizador OpenGL ES embutido
+# (src/nexus/ng_nexus_gpu_gles.c, via EGL/GLES2/3 e dlopen em runtime):
+# rasteriza 3D na GPU com shaders (MVP+normal+cor; Lambert/Toon/Emissivo),
+# VBOs por malha e readback para o framebuffer CPU; 2D e recursos nao
+# cobertos pelos shaders continuam no rasterizador CPU. Sem EGL/GLES (ou em
+# ES 2.0 sem textura de profundidade), cai honestamente para CPU com aviso em
+# Graphics.Erro(). Esta biblioteca expoe a API 3D sob OpenGL.*
 # Ver NG-GRAPHICS.md secao 3D/OpenGL.
 # ----------------------------------------------------------------------------
 Importar @graphics

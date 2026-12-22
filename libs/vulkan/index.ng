@@ -2,11 +2,14 @@
 # ----------------------------------------------------------------------------
 # Suporte a Vulkan para o NG-Graphics (Nexus Core) — motor 2D + 3D.
 #
-# O nucleo grafico da NG (Nexus Core) renderiza 2D+3D com o renderizador
-# Vulkan embutido (src/nexus/ng_nexus_gpu_vulkan.c, via loader em runtime);
-# sem loader/dispositivo Vulkan, o motor cai (com honestidade) para o
-# renderizador CPU — a geometria 3D e a API continuam iguais. Esta biblioteca
-# expoe a API 3D sob o nome Vulkan.*. Ver NG-GRAPHICS.md secao 3D/Vulkan.
+# O nucleo grafico da NG (Nexus Core) usa o renderizador Vulkan embutido
+# (src/nexus/ng_nexus_gpu_vulkan.c, via dlopen do loader em runtime):
+# rasteriza 3D na GPU com shaders SPIR-V (MVP+normal+cor; Lambert/Toon/
+# Emissivo), VBOs por malha, render pass com cor+depth e readback para o
+# framebuffer/z-buffer CPU; 2D e recursos nao cobertos pelos shaders
+# continuam no CPU. Sem loader/dispositivo Vulkan, cai honestamente para
+# CPU com aviso em Graphics.Erro(). Esta biblioteca expoe a API 3D sob o
+# nome Vulkan.*. Ver NG-GRAPHICS.md secao 3D/Vulkan.
 # ----------------------------------------------------------------------------
 Importar @graphics
 

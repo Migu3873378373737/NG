@@ -309,7 +309,96 @@ void ng_gpu_shutdown(void);
 bool ng_gpu_process(const uint32_t* src, int w, int h, uint32_t* dst);
 const char* ng_gpu_info(void);
 
-/* Interface fina de renderer GPU (Vulkan/OpenGL): despacho unico do nucleo
+/* ---- GPU renderer Direct3D 10 (ng_nexus_gpu_d3d10.c) ----
+   Runtime dinamico em Windows (d3d10.dll/d3dcompiler_47.dll); fora do
+   Windows os stubs devolvem indisponibilidade. */
+bool ng_d3d10_init(int w, int h);
+bool ng_d3d10_ready(void);
+void ng_d3d10_shutdown(void);
+bool ng_d3d10_process(const uint32_t* src, int w, int h, uint32_t* dst);
+const char* ng_d3d10_info(void);
+
+/* ---- Rasterizacao 3D na GPU (OpenGL ES) ----
+   Comandos de desenho acumulados por ng_nexus_desenhar3d_matriz e executados
+   no fim do frame (ou antes de qualquer primitiva 2D, para preservar a ordem
+   de sobreposicao). O resultado e lido de volta para ctx->fb. Quando o shader
+   nao cobre algum recurso (luzes locais, sombras, transparencia) o desenho
+   especifico cai para o rasterizador CPU. */
+typedef struct {
+    uintptr_t vbo;              /* buffer GPU da malha (upload unico) */
+    size_t n_verts;
+    NGNexusMat4 mvp;            /* proj * view * modelo */
+    NGNexusMat4 modelo;
+    NGNexusVec3 eye;            /* posicao da camera em mundo */
+    NGNexusVec3 luz_dir;        /* direcao para onde a luz direcional vai */
+    NGNexusCor luz_cor;
+    float luz_intensidade;
+    NGNexusCor ambiente;
+    float ambiente_intensidade;
+    bool mat_ativo;
+    int mat_shader;             /* 0 = Lambert, 1 = Toon, 2 = Emissivo */
+    NGNexusCor mat_cor;
+    float difusa, spec_k, shininess;
+    float spec_r, spec_g, spec_b;
+    float emis_r, emis_g, emis_b;
+    NGNexusCor emis_cor;
+    float emis_forca;
+    float rim;
+    int clip_x, clip_y, clip_l, clip_a;
+    bool culling;
+} NGNexusGpuRasterCmd;
+
+bool ng_gles_raster_ativo(void);
+const char* ng_gles_raster_motivo(void);
+bool ng_gles_raster_malha(int malha_id, const NGNexusVertice3D* verts, size_t n_verts,
+                          uintptr_t* out_vbo, size_t* out_n);
+bool ng_gles_raster_enfileirar(const NGNexusGpuRasterCmd* cmd);
+bool ng_gles_raster_flush(NGNexusCtx* ctx);
+bool ng_gles_raster_pendente(void);
+void ng_gles_raster_limpar_fila(void);
+void ng_gles_raster_limpar_profundidade(void);
+void ng_gles_raster_invalidar_malha(int malha_id);
+
+/* ---- Rasterizacao 3D na GPU (Vulkan) — mesma fila/comandos acima ---- */
+bool ng_vk_raster_ativo(void);
+const char* ng_vk_raster_motivo(void);
+bool ng_vk_raster_malha(int malha_id, const NGNexusVertice3D* verts, size_t n_verts,
+                        uintptr_t* out_vbo, size_t* out_n);
+bool ng_vk_raster_enfileirar(const NGNexusGpuRasterCmd* cmd);
+bool ng_vk_raster_flush(NGNexusCtx* ctx);
+bool ng_vk_raster_pendente(void);
+void ng_vk_raster_limpar_fila(void);
+void ng_vk_raster_limpar_profundidade(void);
+void ng_vk_raster_invalidar_malha(int malha_id);
+
+/* ---- Rasterizacao 3D na GPU (Direct3D 10) — mesma fila/comandos ---- */
+bool ng_d3d10_raster_ativo(void);
+const char* ng_d3d10_raster_motivo(void);
+bool ng_d3d10_raster_malha(int malha_id, const NGNexusVertice3D* verts, size_t n_verts,
+                           uintptr_t* out_vbo, size_t* out_n);
+bool ng_d3d10_raster_enfileirar(const NGNexusGpuRasterCmd* cmd);
+bool ng_d3d10_raster_flush(NGNexusCtx* ctx);
+bool ng_d3d10_raster_pendente(void);
+void ng_d3d10_raster_limpar_fila(void);
+void ng_d3d10_raster_limpar_profundidade(void);
+void ng_d3d10_raster_invalidar_malha(int malha_id);
+
+/* Despacho generico para o backend GPU ativo (OpenGL ES, Vulkan ou D3D10). */
+bool ng_gpu_raster_ativo(void);
+const char* ng_gpu_raster_motivo(void);
+bool ng_gpu_raster_malha(int malha_id, const NGNexusVertice3D* verts, size_t n_verts,
+                         uintptr_t* out_vbo, size_t* out_n);
+bool ng_gpu_raster_enfileirar(const NGNexusGpuRasterCmd* cmd);
+bool ng_gpu_raster_pendente(void);
+void ng_gpu_raster_limpar_fila(void);
+void ng_gpu_raster_invalidar_malha(int malha_id);
+
+/* Drena a fila GPU para o framebuffer CPU (no-op se nao houver nada pendente).
+   Deve ser chamado com a trava do contexto tomada. Em falha registra aviso em
+   ctx->erro e desativa a rasterizacao GPU para o restante da sessao. */
+void ng_nexus_gpu_flush_pendente(NGNexusCtx* ctx);
+
+/* Interface fina de renderer GPU (Vulkan/OpenGL/D3D10): despacho unico do nucleo
    (abrir/atualizar/encerrar/info), sem duplicar logica de cena/UI. */
 typedef struct NGNexusGpuOps {
     bool (*iniciar)(int, int);

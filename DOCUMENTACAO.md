@@ -4,7 +4,7 @@
 > interpretador nativo escrito em **C puro (padrão ISO C11)**, AST modular e CLI
 > próprio.
 
-**Versão atual do engine:** `NG Language Engine v4.2 (C11 Native Runtime)`
+**Versão atual do engine:** `NG Language Engine v4.3 (C11 Native Runtime)`
 
 > 🎬 **Editor 3D**: [`EDITOR.md`](EDITOR.md) · atalhos em
 > [`ATALHOS_EDITOR.md`](ATALHOS_EDITOR.md).
@@ -121,10 +121,21 @@ cp bin/ng "$PREFIX/tmp/ng" && chmod +x "$PREFIX/tmp/ng"
 "$PREFIX/tmp/ng" executar testes/01_ola_mundo.ng
 ```
 
-O **JIT** fica desativado por padrão em todas as plataformas (evita kill do
-processo por `mmap RWX` em Android/Termux). Para habilitar manualmente:
-`NG_JIT_FORCE=1 ng programa.ng`. O bytecode, por outro lado, é o caminho padrão;
-use `NG_USE_BYTECODE=0` para forçar a AST.
+O **JIT** está ativado por padrão em todas as plataformas (aarch64). Para
+desativar: `NG_JIT_DISABLE=1 ng programa.ng`. Para forçar recuo ao
+interpretador: `NG_JIT_BYPASS=1 ng programa.ng`.
+
+O JIT usa a estratégia **W^X** (Write XOR Execute): aloca memória
+`PROT_READ|PROT_WRITE`, gera o código de máquina, então chama `mprotect` para
+mudar para `PROT_READ|PROT_EXEC` antes de executar. Isso evita problemas de
+segurança e incompatibilidade em ambientes onde `mmap` com `PROT_EXEC` simultâneo
+é bloqueado (ex.: Android/Termux com SELinux).
+
+Em Android/Termux, se `mprotect(RW→RX)` falhar, o JIT recua automaticamente para
+o interpretador sem matar o processo. Use `NG_JIT_DEBUG=1` para ver mensagens de
+status do JIT.
+
+O bytecode é o caminho alternativo padrão; use `NG_USE_BYTECODE=0` para forçar a AST.
 
 ### 2.4 Docker
 
@@ -812,8 +823,9 @@ ng dynamicv diagnostico
 | Recurso | Padrão | Como alternar |
 |---|---|---|
 | VM de bytecode | **ligada** | `NG_USE_BYTECODE=0` força a AST |
-| JIT nativo | **desligado** | `NG_JIT_FORCE=1` liga; `NG_JIT_DEBUG=1` mostra status |
+| JIT nativo | **ligado** | `NG_JIT_DISABLE=1` desliga; `NG_JIT_DEBUG=1` mostra status |
 | Aviso de fallback da AST | desligado | `NG_DIAG=1` |
+| Estratégia W^X (JIT) | **ativa** | `PROT_READ|PROT_WRITE` → `mprotect` → `PROT_READ|PROT_EXEC` |
 
 - Subconjunto do bytecode: `Print`, `Y`, atribuição, `Se/Senao`, `Enquanto`,
   variáveis, literais, aritmética (`+ - * / %`) e comparações
@@ -839,6 +851,8 @@ make test-json       # testes de JSON
 make test-print      # testes de Print/Info/Diag
 make test-cli        # testes da CLI (aliases, atalhos, prioridade, REPL)
 make test-graphics   # testes do motor grafico (@graphics / Nexus Core)
+make test-jit        # teste do JIT nativo (Válido em desktop Linux)
+make test-jit-termux # teste do JIT W^X em Android/Termux (skip honesto se indisponível)
 make bench           # benchmark (2M iterações)
 ```
 
@@ -974,20 +988,37 @@ Dynamic V, é exposto ao programador pelo módulo nativo `Graphics` (`Importar @
 A versão 4.1 consolida o trabalho recente do projeto. Esta seção serve como
 changelog público resumido.
 
-### 19.0 Versão 4.2 (atual)
+### 19.0 Versão 4.3 (atual)
 
-A 4.2 é retrocompatível com a 4.1 e adiciona:
+A 4.3 é retrocompatível com a 4.2 e adiciona:
 
-- **OOP estilo Lua**: `{}` (tabela literal), `obj:metodo()`, `Funcao Classe:metodo()`
-  (self implícito), `Funcao Classe.metodo(self, ...)`, `Importar @objeto` com
-  `setmetatable`/`getmetatable`/`rawget`/`rawset`/`type`, herança via `__index`,
-  `__newindex`, `__call` e `==` de tabelas por identidade.
-- **Materiais estilo Blender no Nexus Core**: tipos e parâmetros de material
-  (Principled, Diffuse, Glossy, Glass, Metallic, Translucent, Emission,
-  Subsurface, Toon, Sheen, Clearcoat, Refraction), com os nomes antigos
-  preservados. Veja `NG-GRAPHICS.md`.
-- **Versão 4.2** nos headers (`NG_VERSION`, `NG_REPL_VERSION`, `NG_NEXUS_VERSAO`),
-  CLI, REPL e `@info`.
+- **JIT ligado por padrão**: o JIT nativo (estratégia W^X:
+  `PROT_READ|PROT_WRITE` → `mprotect` → `PROT_READ|PROT_EXEC`) está ativado
+  por padrão em plataformas aarch64. Para desativar: `NG_JIT_DISABLE=1`.
+  Em Android/Termux, se `mprotect` falhar, o JIT recua para o interpretador
+  sem matar o processo. Use `NG_JIT_DEBUG=1` para ver mensagens de status.
+- **Criptografia de ponta a ponta no módulo `@cripto`**: `OpenPGPGerarPar()`,
+  `OpenPGPCifrar()`, `OpenPGPDecifrar()` (X25519 key agreement + HKDF-SHA256 +
+  AES-GCM), e `HMACAssinar()`/`HMACVerificar()` (HMAC-SHA256). Sem qualquer
+  dependência externa (tudo puro C11).
+- **Rasterização 3D no Direct3D 10**: `src/nexus/ng_nexus_gpu_d3d10.c` com
+  loader dinâmico via `LoadLibraryA`/`GetProcAddress` (`d3d10.dll` +
+  `d3dcompiler_47.dll`), dispositivo HARDWARE com fallback WARP, shaders HLSL
+  SM4.0, VBO por malha, MRT cor+depth e readback para o framebuffer/z-buffer
+  CPU. `NG_NEXUS_RENDERIZADOR=d3d10` seleciona o backend; fallback honesto
+  para CPU com aviso em `Graphics.Erro()`.
+- **Nova biblioteca padrão `libs/d3d10/`**: `D3D10.*` namespace com `Disponivel`,
+  `Inicializar`, `Camera`, `Projecao`, `Luz`, `Ambiente`, `Limpar`, `Cubo`,
+  `Esfera`, `Cilindro`, `Plano`, `Engrenagem`, `Desenhar`, `Atualizar`, `Fechar`.
+- **Correção OpenGL ES 2.0**: exigência de `GL_OES_depth_texture` para
+  sincronização de profundidade CPU↔GPU; sem a extensão, a rasterização GPU é
+  desativada com aviso honesto e o 3D cai para CPU.
+- **Variável de ambiente `NG_NEXUS_GLES_VERSION=2|3`** para forçar a versão do
+  contexto EGL/GLES (útil para testes).
+- **Novas bibliotecas padrão `libs/d3d10/`** e atualizações em `libs/opengl/`
+  e `libs/vulkan/` para refletir o backend Direct3D 10.
+- **Versão 4.3** nos headers (`NG_VERSION`, `NG_REPL_VERSION`,
+  `NG_NEXUS_VERSAO`), CLI, REPL e `@info`.
 - O formato do cache N3 foi invalidado automaticamente (o hash inclui a versão);
   nenhuma ação é necessária.
 
@@ -1068,8 +1099,9 @@ Entregas da versão 4.1 no motor:
   próprio, sem libpng obrigatória).
 - **3D por software**: z-buffer, câmera look-at, projeção perspectiva/ortográfica,
   luz Lambert, culling e malhas (cubo, esfera, cilindro, plano, engrenagem).
-- **GPU Vulkan/OpenGL ES** via loader/EGL (dlopen) offscreen + fallback CPU,
-  com seleção explícita `"vulkan"`/`"opengl"`/`"auto"`/`"cpu"`.
+- **GPU Vulkan/OpenGL ES/Direct3D 10** via loader/EGL (dlopen) ou
+  `LoadLibraryA` (d3d10) offscreen + fallback CPU, com seleção explícita
+  `"vulkan"`/`"opengl"`/`"d3d10"`/`"auto"`/`"cpu"`.
 - **Backends** `null`, `x11`, `win32` e `terminal`.
 - **Erro oficial** `NG-701` (`NG_ERR_FATAL`, erro fatal), unificando as falhas
   do subsistema gráfico.

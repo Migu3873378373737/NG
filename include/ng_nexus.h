@@ -30,7 +30,7 @@
 extern "C" {
 #endif
 
-#define NG_NEXUS_VERSAO "4.2"
+#define NG_NEXUS_VERSAO "4.3"
 
 /* Limites de superficie (protecao de alocacao). */
 #define NG_NEXUS_DIM_MIN 16
@@ -55,7 +55,8 @@ typedef enum {
     NG_NEXUS_RENDER_AUTO = 0,       /* melhor disponivel na plataforma */
     NG_NEXUS_RENDER_CPU,           /* software renderer (sempre disponivel) */
     NG_NEXUS_RENDER_VULKAN,        /* Vulkan (GPU); cai p/ CPU se indisponivel */
-    NG_NEXUS_RENDER_OPENGL         /* OpenGL ES (GPU); cai p/ CPU se indisponivel */
+    NG_NEXUS_RENDER_OPENGL,        /* OpenGL ES (GPU); cai p/ CPU se indisponivel */
+    NG_NEXUS_RENDER_D3D10          /* DirectX 10 (Windows); cai p/ CPU se indisponivel */
 } NGNexusRenderizador;
 
 typedef struct {
@@ -108,7 +109,7 @@ const char* ng_nexus_status(void);
 /* Lista de backends compilados neste binario ("null x11 ..."). */
 const char* ng_nexus_backends(void);
 const char* ng_nexus_backend_atual(void);        /* "null" | "x11" | "win32" */
-const char* ng_nexus_renderizador_atual(void);   /* "cpu" | "vulkan" | "opengl" */
+const char* ng_nexus_renderizador_atual(void);   /* "cpu" | "vulkan" | "opengl" | "d3d10" */
 /* Info da GPU ativa (Vulkan device/API ou OpenGL ES renderer/version); "" se CPU. */
 const char* ng_nexus_gpu_info(void);
 const char* ng_nexus_versao(void);

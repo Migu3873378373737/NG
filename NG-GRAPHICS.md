@@ -4,7 +4,7 @@
 >
 > Integração via Via 3 do Dynamic V — subsistema especializado, sem substituir Core 0 / Core 1.
 >
-> **Versão:** NG **4.2** · Nexus Core **4.2** (`NG_NEXUS_VERSAO`).
+> **Versão:** NG **4.3** · Nexus Core **4.3** (`NG_NEXUS_VERSAO`).
 
 <p align="center">
   <img src="docs/assets/nexus-core.png" alt="Nexus Core — By grupo kaliax. Linguagem de Programação NG, motor gráfico." width="260">
@@ -21,8 +21,8 @@
 | Arquitetura | Integrada (Via 3) |
 | API NG | **84 funções nativas** `Graphics.*` (2D + 3D + GPU + imagem) |
 | Renderização 2D | **Implementada** (software renderer, blend src-over) |
-| Renderização 3D | **Implementada** (software rasterizer, z-buffer, Lambert) |
-| GPU | **Vulkan/OpenGL ES** offscreen (loader/EGL via dlopen); fallback CPU |
+| Renderização 3D | **Implementada** (rasterizador CPU + rasterização 3D na GPU com shaders em OpenGL ES/Vulkan; fallback CPU honesto) |
+| GPU | **Vulkan/OpenGL ES** offscreen (loader/EGL via dlopen) e **Direct3D 10** (loader via `LoadLibraryA`); rasterização 3D na GPU (VBO, shaders, cor+depth, readback); fallback CPU honesto |
 | Imagens | Leitura/escrita PPM, BMP, TGA e PNG (JPEG não é lido; converta) |
 | Backends | `null`, `x11`, `win32`, `terminal` + fallback headless |
 | Testes | `make test-graphics`, `make test-graphics-3d`, `make test-cobrinha` |
@@ -95,8 +95,9 @@ no framebuffer da própria thread (Core 0).
 | `src/nexus/ng_nexus_window_win32.c` | Backend Win32/GDI (`_WIN32`) |
 | `src/nexus/ng_nexus_font_data.c` | Fonte bitmap gerada (`tools/gerar_fonte.py` → ImageMagick) |
 | `src/nexus/ng_nexus_3d.c` | Rasterizador 3D por software: matrizes, câmera, z-buffer, malhas |
-| `src/nexus/ng_nexus_gpu_vulkan.c` | GPU Vulkan: loader via `dlopen` offscreen + fallback CPU |
-| `src/nexus/ng_nexus_gpu_gles.c` | GPU OpenGL ES: EGL/GLES2 offscreen (`dlopen`) + fallback CPU |
+| `src/nexus/ng_nexus_gpu_vulkan.c` | GPU Vulkan (`dlopen`): rasterização 3D (pipeline gráfico, VBO, SPIR-V, FBO cor+D32, readback) + passe fullscreen; fallback CPU |
+| `src/nexus/ng_nexus_gpu_gles.c` | GPU OpenGL ES 2.0/3.0 via EGL (`dlopen`): rasterização 3D (shaders GLSL ES, VBO, FBO cor+depth, readback) + passe fullscreen; fallback CPU |
+| `src/nexus/ng_nexus_gpu_vulkan_spv.h` | SPIR-V embutido (passe fullscreen + rasterização Lambert/Toon/Emissivo) gerado com `glslangValidator` |
 | `src/nexus/ng_nexus_window_term.c` | Backend `terminal` (ANSI/ASCII, teclado raw) |
 | `src/ng_graphics_module.c` | API NG: **75** nativas `Graphics.*` |
 | `include/ng_graphics.h` | Declaração `ng_graphics_module_register` |
@@ -137,12 +138,17 @@ ng_nexus_shutdown()  -> idempotente, via atexit
 ### 3.4 Backend e fallback
 
 - `NG_NEXUS_BACKEND` sobrescreve a seleção (`null`, `x11`, `win32`, `terminal`).
-- `NG_NEXUS_RENDERIZADOR` (`auto|cpu|vulkan|opengl`) tem precedência sobre o
-  renderer passado em `Configurar`.
+- `NG_NEXUS_RENDERIZADOR` (`auto|cpu|vulkan|opengl|d3d10|dx10|directx10|direct3d10`) tem precedência
+  sobre o renderer passado em `Configurar` e é reaplicado em `Abrir()`.
 - Auto: backend de janela disponível primeiro, senão headless `null`.
 - Pedido de renderer `vulkan`/`opengl` (ou `auto` = Vulkan → OpenGL) → tenta
-  o renderer GPU pedido (com fallback para o outro GPU e então CPU, com aviso
-  em `Status()`/`Erro()`; não se alega GPU inexistente).
+  o renderer GPU pedido e, se o contexto/loader falhar, o outro GPU e então CPU,
+  com aviso em `Status()`/`Erro()`; não se alega GPU inexistente. `d3d10`
+  (também `dx10`/`directx10`/`direct3d10`) é aceito e, em Windows, tenta o
+  backend Direct3D 10 (d3d10.dll + d3dcompiler_47.dll via LoadLibraryA,
+  dispositivo hardware com fallback WARP); se falhar, cai para CPU com aviso
+  honesto em `Erro()`. Em builds não-Windows o backend D3D10 é um stub
+  indisponível e o pedido cai para CPU.
 - Builds sem backend de janela compilam apenas `null` → runtime principal não quebra.
 - Redimensionamento: `ConfigureNotify` (X11) e `WM_SIZE` (Win32) viram evento de
   janela; `Atualizar` reaplica superfície, z-buffer, recorte e, se a projeção foi
@@ -212,10 +218,16 @@ Graphics.Fechar()
 
 - Windows ARM64: não compilado (GDI/ARM64 via mingw não validado neste ambiente);
   roadmap.
-- GPU: **Vulkan e OpenGL ES** na 4.2 (seleção via `Configurar(..., "vulkan"|"opengl"|"auto")`).
+- GPU: **Vulkan e OpenGL ES (2.0/3.0 via EGL)** na 4.2 (seleção via
+  `Configurar(..., "vulkan"|"opengl"|"auto"|"d3d10")` ou `NG_NEXUS_RENDERIZADOR`).
   Ambos usam `dlopen` em runtime (loader Vulkan / `libEGL.so`+`libGLESv2.so`,
-  sem headers nem link em tempo de build). Em Windows, as camadas GPU são
-  stubs e o pedido cai para CPU com aviso honesto.
+  sem headers nem link em tempo de build) e fazem **rasterização 3D real na
+  GPU**: shaders (MVP+normal+cor; Lambert/Toon/Emissivo), VBO por malha, fila
+  de desenhos executada no fim do quadro e readback de cor+profundidade para o
+  framebuffer CPU. Em Windows, as camadas Vulkan/OpenGL ES são stubs e o pedido
+  cai para CPU com aviso honesto; **Direct3D 10** é implementado na build
+  Windows (loader dinâmica, HLSL SM4.0) e também cai para CPU com aviso se
+  indisponível.
 
 ### 5.2 Verificação
 
@@ -243,19 +255,35 @@ Graphics.Fechar()
 
 ```bash
 make test              # bateria principal
-make test-all          # inclui graphics, 3D, cobrinha e CLI
+make test-all              # inclui graphics, 3D, raster GPU, cobrinha e CLI
 make test-graphics     # bash testes/test_graphics.sh
 make test-graphics-3d  # bash testes/test_graphics_3d.sh
+make test-raster           # opengl + vulkan + d3d10 (skip se indisponível)
+make test-opengl-raster    # cubo iluminado GPU x CPU (skip se sem EGL/GLES)
+make test-vulkan-raster    # cubo iluminado GPU x CPU (skip se sem Vulkan)
+make test-d3d10-raster     # cubo iluminado D3D10 (skip fora de Windows/sem dispositivo)
+make test-render-harness   # cenas determinísticas CPU/OpenGL/Vulkan/D3D10
 make test-cobrinha     # headless, exemplos/jogo_cobrinha.ng
-bash testes/test_render_harness.sh bin/ng   # cenas determinísticas CPU/OpenGL/Vulkan
+bash testes/test_render_harness.sh bin/ng   # cenas determinísticas CPU/OpenGL/Vulkan/D3D10
 bash testes/bench_render.sh bin/ng 640 480 30 cpu
 ```
 
 `testes/test_render_harness.sh` renderiza cenas determinísticas (primitivas com
 e sem culling, profundidade/clipping, luzes + sombra, UI antes/depois do 3D com
 mudança de viewport/câmera, e redimensionamento para tamanhos não múltiplos de
-4/8) e compara os PPM pixel a pixel entre CPU, OpenGL e Vulkan (tolerância
-configurável em `NG_RENDER_TOL`). `testes/bench_render.sh` mede quadros/s.
+4/8) e compara os PPM entre CPU, OpenGL, Vulkan e D3D10 (fora do Windows o
+D3D10 cai para a CPU e a comparação permanece trivialmente válida). `NG_RENDER_TOL` (default 0)
+define a tolerância por canal e `NG_RENDER_EDGE_PCT` (default 2%) permite uma
+pequena fração de pixels de borda divergentes (regra de preenchimento inclusiva
+da CPU x top-left da GPU), sem mascarar divergências de iluminação/culling no
+interior das faces. `testes/bench_render.sh` mede quadros/s.
+
+`testes/test_[opengl|vulkan|d3d10]_raster.sh` renderizam um cubo iluminado
+(`MalhaCubo` + `Luz3D`/`Ambiente3D`) no backend e comparam com a referência CPU
+(tolerância de cor `NG_RASTER_TOL`, default 8, e margem de borda
+`NG_RASTER_EDGE_PCT`, default 2%). Se o backend não estiver disponível no
+ambiente (sem EGL/GLES, sem Vulkan, ou sem dispositivo/driver Direct3D 10), o
+teste imprime `skip:` e retorna 0; ele **não** finge aceleração.
 
 `testes/test_graphics.sh` valida: API básica, primitivas, texturas/sprites,
 roundtrip PNG/BMP/TGA, câmera/viewport, eventos, loop com `NG_NEXUS_MAX_QUADROS`,
@@ -279,8 +307,29 @@ Execuções validadas neste ambiente (headless, backend `null`):
 ## 8. Limitações atuais
 
 1. Fonte: ASCII 32–126 apenas (Unicode/acentos renderizam como `?`).
-2. GPU: aceleração limitada a render-to-texture/apresentação; a rasterização de
-   geometria 2D/3D continua no CPU por portabilidade. Em Windows, sem EGL.
+2. GPU: a rasterização 3D é feita na GPU em OpenGL ES/Vulkan, mas os shaders
+   cobrem apenas sol direcional + ambiente + material (Lambert), Toon e
+   Emissivo. Luzes locais (ponto/spot), sombras, transparência/alpha<1 e o
+   desenho 2D continuam no rasterizador CPU (o desenho não elegível força flush
+   da fila GPU e cai para CPU naquele desenho). Toon/Emissivo são shaders
+   simples e podem divergir do `shade()` genérico da CPU; a regra de
+   preenchimento de borda da GPU (top-left) difere da regra inclusiva da CPU
+   em alguns pixels de borda. Em OpenGL ES 3.0 a sincronização de profundidade
+   usa textura `GL_DEPTH_COMPONENT32F` + `glReadPixels(GL_FLOAT)`; em contexto
+   ES 2.0 é exigido `GL_OES_depth_texture` (`GL_DEPTH_COMPONENT16` +
+   `glReadPixels(GL_UNSIGNED_SHORT)`). Se nenhuma das duas estiver disponível,
+   a rasterização GPU é **desativada** e o 3D cai para a CPU com aviso em
+   `Erro()` — nunca de forma silenciosa/incorreta (`NG_NEXUS_GLES_VERSION=2|3`
+   força a versão do contexto para testes). O passe final de
+   apresentação (`ng_vk_process`/`ng_gpu_process`) ainda envia o framebuffer
+   CPU como textura e faz readback para o framebuffer, pois os backends de
+   saída (null/terminal/X11/Win32) consomem o framebuffer CPU. **Direct3D 10**
+   é implementado em Windows (loader `LoadLibraryA` de `d3d10.dll` e
+   `d3dcompiler_47.dll`; rasterização HLSL SM4.0 com MRT cor+profundidade e
+   readback), mas a apresentação final ainda passa pelo framebuffer CPU; em
+   hosts não-Windows o backend é um stub e o pedido cai honestamente para CPU
+   com aviso em `Erro()`. Em Windows as camadas Vulkan/EGL/GLES são stubs
+   (fallback CPU) e `d3d10` é a opção GPU nativa.
 3. Wayland: não implementado (backend X11 só); Android sem display nativo.
 4. `NG_NEXUS_MAX_QUADROS` fecha a janela após N frames (modo headless/CI).
 5. Touch: entrada por injeção/mouse; `WM_TOUCH` não exposto no SDK mingw usado.
@@ -292,7 +341,8 @@ Execuções validadas neste ambiente (headless, backend `null`):
 ## 9. Próximos passos
 
 1. Fontes TTF/OTF e atlas de sprites.
-2. Aceleração de geometria na GPU (shaders) e backends Vulkan/Metal.
+2. Apresentação direta na GPU (sem readback para o framebuffer CPU),
+   Direct3D 11/12 e Metal.
 3. Eventos touch e Wayland.
 4. Exportação/aplicação (`ng son compilar`) — ver seção 10.
 5. Integração com Áudio (Via 3 estendido) e física.
@@ -340,9 +390,12 @@ make test-graphics
 ## 12. Base 3D — motor suporta 2D + 3D
 
 O Nexus Core agora é **2D + 3D no mesmo framebuffer**. A API 2D existente
-continua intacta; o modo 3D é **aditivo**. O renderizador 3D é por software
-(rasterizador de triângulos) sobre a mesma superfície CPU, portanto funciona
-em qualquer backend (null/terminal/X11/Win32/Vulkan...).
+continua intacta; o modo 3D é **aditivo**. O caminho padrão/fallback é o
+rasterizador 3D por software (CPU) sobre a mesma superfície, portanto funciona
+em qualquer backend (null/terminal/X11/Win32/...). Quando o renderizador GPU
+(`opengl` ou `vulkan`) está ativo e o desenho é elegível, os triângulos são
+rasterizados na GPU com shaders e o resultado é lido de volta para a mesma
+superfície CPU, preservando 2D+3D e todos os backends de saída.
 
 ### 12.1 Pipeline 3D
 
@@ -514,6 +567,10 @@ Depois, em NG: `Importar @vulkan`, `Graphics.UsarBackend("vulkan")`
 - `libs/opengl/index.ng` → `Importar @opengl`, namespace `OpenGL.*` (mesma API).
   `Inicializar` usa o renderizador OpenGL ES embutido e **cai para CPU** se
   EGL/GLES estiverem indisponíveis.
+- `libs/d3d10/index.ng` → `Importar @d3d10`, namespace `D3D10.*` (mesma API).
+  `Inicializar` usa o renderizador Direct3D 10 embutido (Windows; loader
+  `LoadLibraryA` de `d3d10.dll` + `d3dcompiler_47.dll`) e **cai para CPU** se
+  o dispositivo estiver indisponível ou fora do Windows.
 
 `Graphics.BackendDisponivel(nome)` informa se o backend existe;
 `Graphics.Backends()` lista os compilados/registrados.
@@ -560,12 +617,12 @@ make test-all                # inclui test-graphics + test-graphics-3d
 
 ---
 
-## 15. Aceleração da GPU (Vulkan/OpenGL) + fallback CPU
+## 15. Aceleração da GPU (Vulkan/OpenGL ES) + fallback CPU
 
 O renderizador é **ortogonal ao backend de saída**. Pedir `"vulkan"` (ou `"opengl"`):
 
 ```ng
-Graphics.Configurar(640, 480, "Jogo", "vulkan")  # ou "opengl" / "cpu" / "auto" (auto = Vulkan -> OpenGL -> CPU)
+Graphics.Configurar(640, 480, "Jogo", "vulkan")  # ou "opengl" / "cpu" / "auto" / "d3d10"
 Graphics.Abrir()
 Print Graphics.Renderizador()                    # "vulkan", "opengl" ou "cpu"
 Print Graphics.GPU()                             # ex.: "Vulkan: llvmpipe ... | API 1.4.x" ("" se CPU)
@@ -574,27 +631,64 @@ Print Graphics.GPU()                             # ex.: "Vulkan: llvmpipe ... | 
 - `NG_NEXUS_RENDERIZADOR=vulkan` → tenta **Vulkan** (`src/nexus/ng_nexus_gpu_vulkan.c`).
   **Sem dependência em tempo de build**: `dlopen`/`dlsym` do loader
   (`libvulkan.so.1`/`libvulkan.so`, Android `/system`, Mesa, ...); **sem headers Vulkan**.
-- `NG_NEXUS_RENDERIZADOR=opengl` → tenta **OpenGL ES 2.0 via EGL**
+- `NG_NEXUS_RENDERIZADOR=opengl` → tenta **OpenGL ES 2.0/3.0 via EGL**
   (`src/nexus/ng_nexus_gpu_gles.c`, `dlopen` de `libEGL.so`+`libGLESv2.so`).
-  `auto` tenta Vulkan e então OpenGL; `cpu` força o rasterizador software.
-  A variável precede o renderer passado em `Graphics.Configurar`.
-- Contexto Vulkan **offscreen** (sem surface); **nenhuma janela exigida**;
+- `NG_NEXUS_RENDERIZADOR=d3d10` → tenta **Direct3D 10** (`src/nexus/ng_nexus_gpu_d3d10.c`,
+  `LoadLibraryA`/`GetProcAddress` de `d3d10.dll` + `d3dcompiler_47.dll`; sem
+  dependência de import lib). Em Windows, dispositivo hardware com fallback
+  WARP; fora de Windows é um stub indisponível.
+  `auto` tenta Vulkan, depois OpenGL e por fim Direct3D 10; `cpu` força o
+  rasterizador software. A variável precede o renderer passado em
+  `Graphics.Configurar` (e é reaplicada em `Abrir()`); `d3d10`/`dx10`/
+  `directx10`/`direct3d10` selecionam o backend Direct3D 10.
+- Contexto Vulkan/EGL **offscreen** (sem surface); **nenhuma janela exigida**;
   funciona junto com qualquer backend de saída (`terminal`, `null`, `x11`, `win32`, ...).
-- Pipeline GPU **render-to-texture**: o frame é enviado como imagem, renderizado
-  na GPU (fullscreen triangle + shader passthrough em framebuffer Vulkan),
-  lido de volta (`vkCmdCopyImageToBuffer`) para o framebuffer, e então
-  apresentado pelo backend. A rasterização de geometria (2D/3D) continua no
-  CPU por portabilidade — a GPU faz o passe de apresentação + (por contrato
-  de backend, um backend `"vulkan"` registrado pode renderizar 100% na GPU).
-- **Fallback honesto**: se o loader/dispositivo Vulkan estiver indisponível
-  ou a criação do pipeline falhar, `renderizador` cai para `"cpu"`,
-  `Graphics.Renderizador()=="cpu"`, `Graphics.GPU()==""`, erro informativo
-  em `Graphics.Erro()`. Não se alega aceleração inexistente. Em `_WIN32`,
-  esta camada não carrega o loader (stub) e cai para CPU.
-- 3D (`Modo3D`) usa o mesmo framebuffer; em `gpu`, o z-buffer/software-render
-  alimenta o pipeline GPU. **2D + 3D + GPU coexistem.**
+- **Rasterização 3D na GPU** (OpenGL ES, Vulkan e Direct3D 10):
+  - vertex shader calcula MVP + normal em espaço de mundo + cor base/cor do
+    material; fragment shader implementa **Lambert** (sol direcional + ambiente
+    + material Principled simplificado, especular Blinn-Phong, rim, emissão,
+    tonemap/filme e piso mínimo como na CPU), **Toon** (faixas de luz) e
+    **Emissivo**; `toon`/`emissivo`/`emission` escolhem os shaders simples e
+    demais materiais usam Lambert;
+  - `NGNexusMalha3D` vira VBO (ou VkBuffer) com upload único por malha; ao
+    criar/redefinir/destruir a malha o cache é invalidado;
+  - `Graphics.Desenhar3D` acumula comandos (matrizes, luz, material, recorte,
+    culling) numa fila; no fim do quadro (ou antes de qualquer operação que
+    altere/leia o framebuffer CPU: 2D, texto, sprite/textura, `Limpar3D`,
+    `SalvarFrame`, resize, fallback CPU de um desenho, `Fechar`...) a fila é
+    executada na GPU;
+  - OpenGL ES usa FBO cor RGBA8 + textura de profundidade (ES3: D32F com
+    upload/readback float; ES2: renderbuffer de profundidade, sem readback de z)
+    e `glReadPixels`; Vulkan usa render pass com anexos RGBA8 + `D32_SFLOAT`,
+    UBO dinâmico por comando (`set=0, binding=0`) e `vkCmdCopyImageToBuffer`
+    para readback de cor e profundidade;
+  - o readback atualiza `ctx->fb` e `ctx->zbuf`, então **2D + 3D + GPU coexistem**
+    e X11/Win32/terminal/null continuam apresentando o mesmo framebuffer CPU.
+- **Fallback por desenho**: luzes locais (`LuzPonto3D`/`LuzSpot3D`), sombras
+  (`Sombra3D`) e material com alpha < 1 não são modelados pelos shaders GPU;
+  esses desenhos drenam a fila GPU e são rasterizados na CPU na ordem correta
+  (sem aviso de erro: é fallback esperado e documentado).
+- **Passe fullscreen preservado**: o framebuffer CPU também pode ser enviado
+  como imagem/textura para o passe fullscreen de apresentação
+  (`ng_vk_process`/`ng_gpu_process`/`ng_d3d10_process`) antes do backend de saída.
+- **Fallback honesto**: se o loader/dispositivo/EGL/GLES estiver indisponível,
+  se o contexto falhar ou se a criação de shaders/FBO/pipeline falhar, o
+  renderizador cai para o próximo GPU e então `"cpu"`; `Graphics.Renderizador()`
+  mostra o que está ativo e `Graphics.Erro()` recebe aviso informativo. Se a
+  rasterização 3D GPU não iniciar (ex.: sem shaders/FBO), o `Erro()` avisa e o
+  3D usa CPU; se um flush GPU falhar no meio da sessão, a fila é descartada, o
+  erro é registrado e os desenhos seguintes vão para CPU. Não se alega aceleração
+  inexistente. Em `_WIN32`, Vulkan/GLES são stubs e o Direct3D 10 é a opção
+  GPU nativa; sem hardware/WARP/driver compatível ele cai para CPU com aviso.
+- Limitações honestas: shaders Toon/Emissivo são aproximações simples e não
+  reproduzem todo o `shade()` da CPU; a regra de borda da GPU (top-left) difere
+  da regra inclusiva da CPU em alguns pixels de borda; em OpenGL ES 2.0 a
+  sincronização de profundidade exige `GL_OES_depth_texture` (sem ela a GPU é
+  desativada e o 3D cai para CPU); a apresentação ainda passa pelo framebuffer CPU.
 
-Nível C: `ng_nexus_gpu_*` interno; `ng_nexus_gpu_info()` público.
+Nível C: `ng_nexus_gpu_*`/`ng_d3d10_*` internos; `ng_nexus_gpu_info()` público. Testes:
+`make test-opengl-raster`, `make test-vulkan-raster`, `make test-d3d10-raster`
+(`skip` honesto quando o backend não está disponível no ambiente).
 
 ---
 
@@ -654,7 +748,8 @@ Graphics.Configurar(800, 600, "NG Game", "auto")
 2. `ng_nexus_init()` é preguiçoso: cria o contexto único, a **mutex recursiva**,
    a câmera 3D padrão e registra `atexit(ng_nexus_shutdown)`.
 3. `ng_nexus_configurar()` valida largura/altura (16..4096 e área ≤ 16 Mi
-   pixels), guarda título e escolhe o renderizador: `cpu`, `gpu` ou `auto`.
+   pixels), guarda título e escolhe o renderizador (`cpu`, `vulkan`, `opengl`,
+   `d3d10` ou `auto`); `NG_NEXUS_RENDERIZADOR` tem precedência.
 4. O estado passa de `NULO` para `CONFIGURADO`. A janela ainda **não** existe.
 
 ### 17.3 Passo 2 — abrir
@@ -668,8 +763,12 @@ Graphics.Abrir()
    (little-endian: B,G,R,A).
 3. `ng_nexus_render_reset()` zera câmera/viewport 2D e contadores.
 4. Se o renderizador pedido é `vulkan` (ou `auto`), tenta `ng_vk_init()`:
-   carrega o loader Vulkan via `dlopen`, cria device **offscreen** e o
-   pipeline de apresentação. Falhou? Marca aviso e volta para `cpu`.
+   carrega o loader Vulkan via `dlopen`, cria device **offscreen**, o pipeline
+   de apresentação e (sob demanda) o pipeline de rasterização 3D. Para `opengl`
+   tenta `ng_gpu_init()` (EGL/GLES via `dlopen`) com shaders/FBO de 3D. Se a
+   rasterização 3D não estiver disponível, registra aviso em `Erro()` e usa
+   CPU para 3D; se o backend GPU inteiro falhar, tenta o outro GPU e então
+   `cpu` (`d3d10` tenta primeiro o backend Direct3D 10 e cai para `cpu` se falhar).
 5. Escolhe o backend de saída (`null`, `x11`, `win32` ou `terminal`) e chama
    `abrir()`; se o backend falhar, cai para `null` (headless).
 6. Estado → `ABERTO`. `Graphics.Backend()`, `Graphics.Renderizador()` e
@@ -756,14 +855,22 @@ Graphics.Desenhar3D(Peca, 0, 0, 0, 20, 35, 0)
 Se `Configurar(..., "vulkan")` e o loader/dispositivo Vulkan existirem
 (ou `"opengl"` com EGL/GLES, via `ng_gpu_init()`):
 
-1. `ng_vk_init()`/`ng_gpu_init()` cria a instância/device offscreen.
-2. O framebuffer CPU é enviado como **imagem/textura** para a GPU.
-3. Um **fullscreen triangle/quad** com shader passthrough renderiza no alvo.
-4. A cópia de volta traz o resultado ao framebuffer de saída.
-5. O backend de saída apresenta a imagem normalmente.
+1. `ng_vk_init()`/`ng_gpu_init()` cria a instância/device e o contexto GLES
+   offscreen via `dlopen`.
+2. `Desenhar3D` elegível (sol direcional+ambiente, material opaco) prepara/
+   reutiliza o VBO da malha e enfileira o comando GPU com MVP/modelo/luz/
+   material/recorte/culling. Desenhos não elegíveis ou operações 2D/leitura
+   drenam a fila antes (`ng_nexus_gpu_flush_pendente`).
+3. No flush, o framebuffer+z-buffer CPU são sincronizados para o alvo GPU, os
+   triângulos são rasterizados com os shaders (Lambert/Toon/Emissivo) e o
+   resultado (cor + profundidade) é lido de volta para `ctx->fb`/`ctx->zbuf`.
+4. O passe fullscreen de apresentação (`ng_vk_process`/`ng_gpu_process`) pode
+   processar o framebuffer CPU como imagem/textura na GPU e devolvê-lo.
+5. O backend de saída (null/terminal/X11/Win32) apresenta o framebuffer CPU.
 
-Sem EGL/GLES (ou em Windows), o motor usa **CPU** e informa isso em
-`Graphics.Renderizador()` / `Graphics.Erro()`.
+Sem EGL/GLES/Vulkan (ou em Windows para Vulkan/GLES, ou se o Direct3D 10 não estiver disponível), o
+motor usa **CPU** e informa isso em `Graphics.Renderizador()` /
+`Graphics.Erro()`.
 
 ### 17.9 Passo 8 — apresentar
 

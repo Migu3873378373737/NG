@@ -537,17 +537,15 @@ static bool ng_jit_env_flag(const char* name) {
 }
 
 static bool ng_jit_restricted_env(void) {
-#ifdef __ANDROID__
-    /* Android pode bloquear execmem; recuo seguro por padrao. */
+    /* Detecta ambiente Android/Termux/proot apenas para informacao de debug.
+       O JIT usa W^X em todas as plataformas; o recuo so acontece se
+       mprotect(RW->RX) falhar ou se NG_JIT_BYPASS=1. */
+#if defined(__ANDROID__)
     return true;
 #else
     const char* prefix = getenv("PREFIX");
     if (prefix && strstr(prefix, "com.termux")) return true;
     if (getenv("TERMUX_VERSION") || getenv("TERMUX_APP_PID")) return true;
-    /* proot */
-    if (getenv("PROOT_TMP_DIR") || getenv("PROOT_LOADER") ||
-        getenv("PROOT_NO_SECCOMP") || getenv("PROOT_ROOTFS") ||
-        getenv("PROOT_ROOT") || getenv("PROOT_TMPDIR")) return true;
     const char* ld = getenv("LD_PRELOAD");
     if (ld && (strstr(ld, "proot") || strstr(ld, "termux"))) return true;
     return false;
@@ -563,19 +561,16 @@ bool ng_jit_run_program(const NGAstNode* program, NGInterpreter* interp) {
     }
     if (disabled || !can_compile_program(program)) return false;
 
-    /* Bypass seguro: NG_JIT_BYPASS=1 forca recuo; em Android/proot/Termux
-     * recua por padrao para o interpretador, a menos que NG_JIT_FORCE=1. */
-    if (ng_jit_env_flag("NG_JIT_BYPASS") ||
-        (ng_jit_restricted_env() && !ng_jit_env_flag("NG_JIT_FORCE"))) {
+    /* Bypass seguro apenas se NG_JIT_BYPASS=1. Caso contrário, tentamos
+     * o JIT com W^X em todas as plataformas; se mprotect falhar
+     * (Android/Termux com SELinux, por exemplo), recuamos para o
+     * interpretador sem matar o processo. */
+    if (ng_jit_env_flag("NG_JIT_BYPASS")) {
         if (getenv("NG_JIT_DEBUG")) {
-            fprintf(stderr, "[JIT] safe bypass: recuando para interpretador C\n");
+            fprintf(stderr, "[JIT] NG_JIT_BYPASS=1: recuando para interpretador C\n");
         }
         return false;
     }
-
-    /* Probe: verifica se o ambiente suporta mmap RWX.
-     * Isso nao desativa o JIT; apenas detecta capacidade para o fallback. */
-    bool rwx_supported = ng_jit_is_rwx_supported();
 
     NGJitCompiler c;
     memset(&c, 0, sizeof(c));
@@ -615,33 +610,17 @@ bool ng_jit_run_program(const NGAstNode* program, NGInterpreter* interp) {
     for (size_t i = 0; i < c.func_count; i++) total += c.func_codes[i].len;
     if (total > NG_JIT_MAX_CODE) return false;
 
-    /* W^X strategy: alocar memoria RW, gerar codigo, mudar para RX.
-     * Isso evita problemas de segurança e incompatibilidade em ambientes
-     * onde PROT_READ|PROT_WRITE|PROT_EXEC simultaneo e bloqueado. */
+    /* W^X strategy (todas as plataformas):
+     * 1. Alocar memoria RW (sem PROT_EXEC) */
     uint8_t* code = (uint8_t*)ng_jit_alloc_rw(total);
     if (!code) {
-        /* Falha na alocacao RW; tenta fallback para interpretador.
-         * Se RWX for suportado, tenta novamente com estrategia antiga.
-         * Se nao, recua para o interpretador. */
-        if (rwx_supported) {
-            /* Fallback: tenta alocacao RWX tradicional */
-            code = (uint8_t*)mmap(NULL, total, PROT_READ | PROT_WRITE | PROT_EXEC,
-                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-            if (code == MAP_FAILED) {
-                if (getenv("NG_JIT_DEBUG")) {
-                    fprintf(stderr, "[JIT] falha: mmap RWX nao disponivel\n");
-                }
-                goto jit_failure;
-            }
-        } else {
-            if (getenv("NG_JIT_DEBUG")) {
-                fprintf(stderr, "[JIT] falha: alocacao RW nao disponivel\n");
-            }
-            goto jit_failure;
+        if (getenv("NG_JIT_DEBUG") || getenv("NG_JIT_ERROR")) {
+            fprintf(stderr, "[JIT] falha: mmap RW nao disponivel\n");
         }
+        goto jit_failure;
     }
 
-    /* Patch relocacoes no codigo alocado */
+    /* 2. Copiar codigo gerado para a memoria RW */
     size_t func_start[NG_JIT_MAX_FUNCS];
     size_t off = 0;
     memcpy(code + off, c.main_code.data, c.main_code.len);
@@ -652,7 +631,7 @@ bool ng_jit_run_program(const NGAstNode* program, NGInterpreter* interp) {
         off += c.func_codes[i].len;
     }
 
-    /* patch: movz x9,#lo; movk x9,#hi1,lsl16; movk x9,#hi2,lsl32; movk x9,#hi3,lsl48 */
+    /* 3. Patch relocacoes no codigo alocado */
     for (size_t i = 0; i < c.reloc_count; i++) {
         uint8_t* base = (c.reloc_buf[i] == 0) ? code : code + func_start[c.reloc_buf[i] - 1];
         uint8_t* p = base + c.reloc_off[i];
@@ -666,20 +645,17 @@ bool ng_jit_run_program(const NGAstNode* program, NGInterpreter* interp) {
         memcpy(p, e, 20);
     }
 
-    /* Mudar permissoes de RW para RX usando mprotect (principio W^X). */
+    /* 4. Mudar permissoes de RW para RX usando mprotect (principio W^X).
+     * Se falhar, a memoria permanece RW; nao executamos codigo RW por seguranca. */
     if (!ng_jit_make_rx(code, total)) {
-        /* Falha ao mudar permissoes para RX.
-         * A memoria permanece RW; nao a executemos com seguranca.
-         * Liberamos e recuamos para o interpretador. */
-        if (getenv("NG_JIT_DEBUG")) {
-            fprintf(stderr, "[JIT] falha: mprotect RW->RX nao disponivel, recuando para interpretador\n");
+        if (getenv("NG_JIT_DEBUG") || getenv("NG_JIT_ERROR")) {
+            fprintf(stderr, "[JIT] falha: mprotect RW->RX nao disponível (ambiente restrito), recuando para interpretador\n");
         }
         ng_jit_free_and_null((void**)&code);
         goto jit_failure;
     }
 
-    /* Sincronizar cache de instrucoes para ARM64/AArch64.
-     * Necessario apos mprotect para garantir que o processador veja o codigo. */
+    /* 5. Sincronizar cache de instrucoes para ARM64/AArch64. */
     ng_jit_sync_cache(code, total);
 
     {
@@ -698,7 +674,7 @@ bool ng_jit_run_program(const NGAstNode* program, NGInterpreter* interp) {
     free(c.main_code.data);
     for (size_t i = 0; i < c.func_count; i++) free(c.func_codes[i].data);
     if (getenv("NG_JIT_DEBUG")) {
-        fprintf(stderr, "[JIT] ok: %zu funcoes, %zu bytes de codigo\n", c.func_count, total);
+        fprintf(stderr, "[JIT] ok: %zu funcoes, %zu bytes de codigo (W^X)\n", c.func_count, total);
     }
     return true;
 

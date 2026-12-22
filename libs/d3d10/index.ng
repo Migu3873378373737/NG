@@ -1,0 +1,84 @@
+# Biblioteca Padrao: d3d10
+# ----------------------------------------------------------------------------
+# Suporte a Direct3D 10 para o NG-Graphics (Nexus Core) — motor 2D + 3D.
+#
+# O nucleo grafico da NG (Nexus Core) usa o renderizador Direct3D 10 embutido
+# (src/nexus/ng_nexus_gpu_d3d10.c, via LoadLibraryA/GetProcAddress em runtime
+# de d3d10.dll + d3dcompiler_47.dll — sem link em tempo de build; headers
+# MinGW apenas para declaracoes): rasteriza 3D na GPU com shaders HLSL SM4.0
+# (MVP+normal+cor; Lambert/Toon/Emissivo), VBOs por malha, MRT com cor+depth,
+# readback para o framebuffer/z-buffer CPU; 2D e recursos nao cobertos pelos
+# shaders continuam no CPU. Disponivel apenas em Windows: se d3d10.dll ou o
+# dispositivo (hardware ou WARP) nao estiverem disponiveis, cai honestamente
+# para CPU com aviso em Graphics.Erro(). Esta biblioteca expoe a API 3D sob
+# o nome D3D10.*. Ver NG-GRAPHICS.md secao 3D/Direct3D 10.
+# ----------------------------------------------------------------------------
+Importar @graphics
+
+D3D10 = []
+
+# O renderizador Direct3D 10 esta ativo neste processo? (apos Abrir)
+Função D3D10_Disponivel() [
+    Y = Graphics.Renderizador() == "d3d10"
+]
+
+# Inicializa janela + modo 3D usando o renderizador Direct3D 10; cai para CPU
+# (com honestidade) se d3d10.dll/d3dcompiler_47.dll ou o dispositivo
+# (hardware/WARP) estiverem indisponiveis. Devolve verdadeiro se o
+# renderizador Direct3D 10 acelerado foi usado.
+Função D3D10_Inicializar(l, a, titulo) [
+    Graphics.UsarBackend("")
+    Graphics.Configurar(l, a, titulo, "d3d10")
+    Graphics.Abrir()
+    Graphics.Modo3D(true)
+    Y = Graphics.Renderizador() == "d3d10"
+]
+
+# Camera 3D: posicao (px,py,pz), alvo (ax,ay,az), cima = +y.
+Função D3D10_Camera(px, py, pz, ax, ay, az) [
+    Y = Graphics.Camera3D(px, py, pz, ax, ay, az, 0.0, 1.0, 0.0)
+]
+
+# Projecao perspectiva.
+Função D3D10_Projecao(fov, aspecto, perto, longe) [
+    Y = Graphics.Projecao3D(fov, aspecto, perto, longe)
+]
+
+# Iluminacao direcional + ambiente.
+Função D3D10_Luz(dx, dy, dz) [ Y = Graphics.Luz3D(dx, dy, dz, "branco") ]
+Função D3D10_Ambiente(cor) [ Y = Graphics.Ambiente3D(cor) ]
+
+# Limpa cor + profundidade.
+Função D3D10_Limpar(cor) [ Y = Graphics.Limpar3D(cor) ]
+
+# Malhas.
+Função D3D10_Cubo(tamanho, cor) [ Y = Graphics.MalhaCubo(tamanho, cor) ]
+Função D3D10_Esfera(raio, fatias, pilhas, cor) [ Y = Graphics.MalhaEsfera(raio, fatias, pilhas, cor) ]
+Função D3D10_Cilindro(raio, altura, fatias, cor) [ Y = Graphics.MalhaCilindro(raio, altura, fatias, cor) ]
+Função D3D10_Plano(largura, profundidade, cor) [ Y = Graphics.MalhaPlano(largura, profundidade, cor) ]
+Função D3D10_Engrenagem(ri, re, largura, dentes, prof, cor) [ Y = Graphics.MalhaEngrenagem(ri, re, largura, dentes, prof, cor) ]
+
+# Desenha malha com posicao + rotacao graus + escala uniforme.
+Função D3D10_Desenhar(malha, x, y, z, rx, ry, rz, escala) [
+    Y = Graphics.Desenhar3D(malha, x, y, z, rx, ry, rz, escala)
+]
+
+# Apresenta o quadro.
+Função D3D10_Atualizar() [ Y = Graphics.Atualizar() ]
+Função D3D10_Fechar() [ Y = Graphics.Fechar() ]
+
+D3D10.Disponivel = D3D10_Disponivel
+D3D10.Inicializar = D3D10_Inicializar
+D3D10.Camera = D3D10_Camera
+D3D10.Projecao = D3D10_Projecao
+D3D10.Luz = D3D10_Luz
+D3D10.Ambiente = D3D10_Ambiente
+D3D10.Limpar = D3D10_Limpar
+D3D10.Cubo = D3D10_Cubo
+D3D10.Esfera = D3D10_Esfera
+D3D10.Cilindro = D3D10_Cilindro
+D3D10.Plano = D3D10_Plano
+D3D10.Engrenagem = D3D10_Engrenagem
+D3D10.Desenhar = D3D10_Desenhar
+D3D10.Atualizar = D3D10_Atualizar
+D3D10.Fechar = D3D10_Fechar

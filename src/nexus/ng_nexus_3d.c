@@ -734,6 +734,7 @@ void ng_nexus_limpar_profundidade(void) {
     ng_nexus_init();
     if (!ctx) return;
     ng_nexus_trava_lock(&ctx->trava);
+    ng_nexus_gpu_flush_pendente(ctx);      /* desenhos GPU antes do clear de z */
     ng_nexus_3d_limpar_profundidade_ctx(ctx);
     ng_nexus_trava_unlock(&ctx->trava);
 }
@@ -777,6 +778,7 @@ int ng_nexus_malha_criar(void) {
     ctx->malhas[slot].n_verts = 0;
     ctx->malhas_uso++;
     int id = slot + 1;
+    ng_gpu_raster_invalidar_malha(id);
     ng_nexus_trava_unlock(&ctx->trava);
     return id;
 }
@@ -788,6 +790,8 @@ bool ng_nexus_malha_destruir(int id) {
     ng_nexus_trava_lock(&ctx->trava);
     NGNexusMalha3D* m = malha_por_id(ctx, id);
     if (!m) { ng_nexus_trava_unlock(&ctx->trava); return false; }
+    ng_nexus_gpu_flush_pendente(ctx);      /* comandos pendentes usam o VBO */
+    ng_gpu_raster_invalidar_malha(id);
     malha_liberar(m);
     if (ctx->malhas_uso > 0) ctx->malhas_uso--;
     ng_nexus_trava_unlock(&ctx->trava);
@@ -844,6 +848,8 @@ static int malha_definir_soup(int id, const NGNexusVertice3D* verts, size_t n_ve
     ng_nexus_trava_lock(&ctx->trava);
     NGNexusMalha3D* m = malha_por_id(ctx, id);
     if (!m) { ng_nexus_trava_unlock(&ctx->trava); return 0; }
+    ng_nexus_gpu_flush_pendente(ctx);
+    ng_gpu_raster_invalidar_malha(id);
 
     size_t n_tris = idx ? (n_idx / 3) : (n_verts / 3);
     NGNexusVertice3D* out = (NGNexusVertice3D*)calloc(n_tris ? n_tris * 3 : 1, sizeof(NGNexusVertice3D));
@@ -1638,6 +1644,7 @@ bool ng_nexus_gizmo3d(NGNexusGizmoModo modo, NGNexusVec3 piv, float tamanho, NGN
     ng_nexus_init();
     if (!ctx) return false;
     ng_nexus_trava_lock(&ctx->trava);
+    if (modo != NG_GIZMO_NONE) ng_nexus_gpu_flush_pendente(ctx);
     ctx->gizmo_modo = modo;
     ctx->gizmo_piv = piv;
     ctx->gizmo_tamanho = tamanho;
@@ -1696,6 +1703,75 @@ bool ng_nexus_desenhar3d_matriz(int malha, NGNexusMat4 modelo) {
             d->malha = malha;
             d->modelo = modelo;
         }
+    }
+
+    /* Caminho GPU (OpenGL ES / Vulkan): shaders cobrem sol direcional +
+       ambiente + material/principled (Lambert), toon e emissivo. Recursos
+       que os shaders nao modelam (luzes locais, sombras, transparencia)
+       caem honestamente para o rasterizador CPU deste mesmo desenho. */
+    bool gpu_elegivel = ng_gpu_raster_ativo();
+    if (gpu_elegivel && ctx->n_luzes > 0) gpu_elegivel = false;
+    if (gpu_elegivel && ctx->sombra3d) gpu_elegivel = false;
+    if (gpu_elegivel && ctx->mat.ativo && ctx->mat._alfa_ef < 0.999f) gpu_elegivel = false;
+    if (gpu_elegivel) {
+        uintptr_t vbo = 0;
+        size_t nv = 0;
+        if (ng_gpu_raster_malha(malha, m->verts, m->n_verts, &vbo, &nv)) {
+            NGNexusGpuRasterCmd cmd;
+            memset(&cmd, 0, sizeof(cmd));
+            cmd.vbo = vbo;
+            cmd.n_verts = nv;
+            cmd.mvp = m4_mul(ctx->proj3d, m4_mul(ctx->view3d, modelo));
+            cmd.modelo = modelo;
+            cmd.eye = ctx->cam_eye3d;
+            cmd.luz_dir = ctx->luz_dir;
+            cmd.luz_cor = ctx->luz_cor;
+            cmd.luz_intensidade = ctx->luz_intensidade;
+            cmd.ambiente = ctx->ambiente3d;
+            cmd.ambiente_intensidade = ctx->ambiente_intensidade;
+            cmd.mat_ativo = ctx->mat.ativo;
+            cmd.mat_cor = ctx->mat.cor;
+            cmd.mat_shader = 0;   /* Lambert (demais materiais) */
+            if (ctx->mat.ativo) {
+                if (strcmp(ctx->mat.tipo, "toon") == 0) {
+                    cmd.mat_shader = 1;
+                } else if (strcmp(ctx->mat.tipo, "emissivo") == 0 ||
+                           strcmp(ctx->mat.tipo, "emission") == 0) {
+                    cmd.mat_shader = 2;
+                }
+                cmd.difusa = ctx->mat._difusa;
+                cmd.spec_k = ctx->mat._spec_k;
+                cmd.shininess = ctx->mat._shininess;
+                cmd.spec_r = ctx->mat._spec_r;
+                cmd.spec_g = ctx->mat._spec_g;
+                cmd.spec_b = ctx->mat._spec_b;
+                cmd.emis_r = ctx->mat._emis_r;
+                cmd.emis_g = ctx->mat._emis_g;
+                cmd.emis_b = ctx->mat._emis_b;
+                cmd.emis_cor = ctx->mat.emissao_cor;
+                cmd.emis_forca = ctx->mat.emissao;
+                cmd.rim = ctx->mat._rim;
+            } else {
+                /* defaults do shade() CPU quando nao ha material ativo */
+                cmd.difusa = 1.0f;
+                cmd.spec_k = 0.3f;
+                cmd.shininess = 32.0f;
+                cmd.spec_r = cmd.spec_g = cmd.spec_b = 1.0f;
+            }
+            cmd.clip_x = ctx->clip_x;
+            cmd.clip_y = ctx->clip_y;
+            cmd.clip_l = ctx->clip_l;
+            cmd.clip_a = ctx->clip_a;
+            cmd.culling = ctx->culling3d;
+            if (ng_gpu_raster_enfileirar(&cmd)) {
+                ng_nexus_trava_unlock(&ctx->trava);
+                return true;
+            }
+        }
+        /* Falha ao preparar/enfileirar: garante ordem e cai para CPU. */
+        ng_nexus_gpu_flush_pendente(ctx);
+    } else {
+        ng_nexus_gpu_flush_pendente(ctx);  /* GPU pendente antes do desenho CPU */
     }
 
     size_t ntris = m->n_verts / 3;

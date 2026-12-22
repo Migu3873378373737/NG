@@ -28,14 +28,14 @@ SRC = src/main.c src/lexer.c src/parser.c src/ast.c \
       src/ng_print.c src/ng_dynamicv.c src/ng_l2.c src/ng_ir.c \
       src/ng_lua_optimizer.c src/ng_outbuf.c src/ng_jit.c \
       src/ng_qr.c src/ng_cripto.c src/ng_ws.c src/ng_zap.c \
-      src/ng_wacore.c src/ng_graphics_module.c \
+      src/ng_wacore.c src/ng_graphics_module.c src/ng_audio.c \
       src/ng_bytecode.c \
       src/nexus/ng_nexus_core.c src/nexus/ng_nexus_render.c \
       src/nexus/ng_nexus_event.c src/nexus/ng_nexus_image.c \
       src/nexus/ng_nexus_texture.c src/nexus/ng_nexus_backend.c \
       src/nexus/ng_nexus_window_null.c src/nexus/ng_nexus_window_x11.c \
       src/nexus/ng_nexus_window_win32.c src/nexus/ng_nexus_font_data.c \
-      src/nexus/ng_nexus_3d.c src/nexus/ng_nexus_window_term.c src/nexus/ng_nexus_gpu_gles.c src/nexus/ng_nexus_gpu_vulkan.c
+      src/nexus/ng_nexus_3d.c src/nexus/ng_nexus_window_term.c src/nexus/ng_nexus_gpu_gles.c src/nexus/ng_nexus_gpu_vulkan.c src/nexus/ng_nexus_gpu_d3d10.c
 
 TARGET = bin/windows/ng.exe
 

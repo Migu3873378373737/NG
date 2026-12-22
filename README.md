@@ -10,7 +10,40 @@
   <img src="docs/assets/nexus-core.png" alt="Nexus Core — motor gráfico da NG" width="260">
 </p>
 
-Linguagem de programação independente, com identidade sintática própria, interpretador nativo, AST modular e CLI construído em **C puro (padrão ISO C11)**. A versão atual é a **NG 4.2**, que adiciona **objetos orientados estilo Lua** à linguagem e **materiais estilo Blender** ao motor gráfico **Nexus Core**, mantendo tudo da 4.1 (VM de bytecode, Editor 3D e retrocompatibilidade).
+Linguagem de programação independente, com identidade sintática própria, interpretador nativo, AST modular e CLI construído em **C puro (padrão ISO C11)**. A versão atual é a **NG 4.3**, que adiciona **JIT ligado por padrão**, **criptografia OpenPGP (X25519+HKDF+AES-GCM + HMAC-SHA256)** e **rasterização 3D no Direct3D 10** ao motor gráfico **Nexus Core**, mantendo tudo da 4.2 (VM de bytecode, Editor 3D, GPU Vulkan/OpenGL ES e retrocompatibilidade).
+
+---
+
+## Novidades da versão 4.3
+
+A versão 4.3 mantém a retrocompatibilidade com a 4.2 e adiciona:
+
+- **JIT ligado por padrão**: o JIT nativo (estratégia W^X:
+  `PROT_READ|PROT_WRITE` → `mprotect` → `PROT_READ|PROT_EXEC`) está ativado
+  por padrão em plataformas aarch64. Para desativar: `NG_JIT_DISABLE=1`.
+  Em Android/Termux, se `mprotect` falhar, o JIT recua para o interpretador
+  sem matar o processo. Use `NG_JIT_DEBUG=1` para ver mensagens de status.
+- **Criptografia de ponta a ponta no módulo `@cripto`**:
+  `Cripto.OpenPGPGerarPar()`, `Cripto.OpenPGPCifrar()`,
+  `Cripto.OpenPGPDecifrar()` (X25519 key agreement + HKDF-SHA256 +
+  AES-GCM), e `Cripto.HMACAssinar()`/`Cripto.HMACVerificar()`
+  (HMAC-SHA256). Sem qualquer dependência externa (tudo puro C11).
+- **Rasterização 3D no Direct3D 10**: `src/nexus/ng_nexus_gpu_d3d10.c` com
+  loader dinâmico via `LoadLibraryA`/`GetProcAddress` (`d3d10.dll` +
+  `d3dcompiler_47.dll`), dispositivo HARDWARE com fallback WARP, shaders HLSL
+  SM4.0, VBO por malha, MRT cor+depth e readback para o framebuffer/z-buffer
+  CPU. `NG_NEXUS_RENDERIZADOR=d3d10` seleciona o backend; fallback honesto
+  para CPU com aviso em `Graphics.Erro()`.
+- **Nova biblioteca padrão `libs/d3d10/`**: `D3D10.*` namespace com `Disponivel`,
+  `Inicializar`, `Camera`, `Projecao`, `Luz`, `Ambiente`, `Limpar`, `Cubo`,
+  `Esfera`, `Cilindro`, `Plano`, `Engrenagem`, `Desenhar`, `Atualizar`, `Fechar`.
+- **Correção OpenGL ES 2.0**: exigência de `GL_OES_depth_texture` para
+  sincronização de profundidade CPU↔GPU; sem a extensão, a rasterização GPU é
+  desativada com aviso honesto e o 3D cai para CPU.
+- **Variável de ambiente `NG_NEXUS_GLES_VERSION=2|3`** para forçar a versão do
+  contexto EGL/GLES (útil para testes).
+- **Versão 4.3** nos headers (`NG_VERSION`, `NG_REPL_VERSION`,
+  `NG_NEXUS_VERSAO`), CLI, REPL e `@info`.
 
 ---
 
@@ -40,8 +73,11 @@ A versão 4.1 reúne o trabalho mais recente do projeto. Resumo do que mudou:
   índices, acesso/campos de tabela, chamadas de método, `Loop`, incremento e
   soma de variáveis. Mais programas executam direto na VM, com a AST ainda como
   **fallback seguro**. Para forçar a AST: `NG_USE_BYTECODE=0`.
-- **JIT desligado por padrão.** O JIT nativo (mmap RWX) permanece disponível,
-  mas não é ativado automaticamente; use `NG_JIT_FORCE=1` para ligá-lo.
+- **JIT ligado por padrão.** O JIT nativo (estratégia W^X:
+  `PROT_READ|PROT_WRITE` → `mprotect` → `PROT_READ|PROT_EXEC`) está
+  ativado por padrão em plataformas aarch64. Para desativar:
+  `NG_JIT_DISABLE=1 ng programa.ng`. Em Android/Termux, se `mprotect`
+  falhar, o JIT recua para o interpretador sem matar o processo.
 - **Strings com refcount e inline caches de variáveis.** Redução de alocações e
   de buscas em escopo. O benchmark completo caiu de ~5,35 s para a faixa de
   ~3,05–3,10 s neste ambiente, sem alterar a semântica.
@@ -57,9 +93,9 @@ A versão 4.1 reúne o trabalho mais recente do projeto. Resumo do que mudou:
 - **Canvas 3D por software.** Rasterizador de triângulos com z-buffer, câmera
   look-at, projeção perspectiva/ortográfica, luz Lambert e malhas prontas
   (cubo, esfera, cilindro, plano, engrenagem), coexistindo com o 2D.
-- **GPU Vulkan/OpenGL ES.** Seleção explícita por backend
-  (`"vulkan"`, `"opengl"`, `"auto"`, `"cpu"`), caminhos offscreen com
-  render-to-texture e fallback honesto para CPU.
+- **GPU Vulkan/OpenGL ES/Direct3D 10.** Seleção explícita por backend
+  (`"vulkan"`, `"opengl"`, `"d3d10"`, `"auto"`, `"cpu"`), caminhos offscreen com
+  render-to-texture e fallback honesto para CPU (`d3d10` em Windows).
 - **Backends de saída:** `null` (headless), `x11`, `win32` e `terminal`
   (ANSI/ASCII), com seleção automática e fallback.
 - **Erro oficial** `NG-701` (`NG_ERR_FATAL`, erro fatal) unifica as falhas do
@@ -194,7 +230,7 @@ cp bin/ng "$PREFIX/tmp/ng" && chmod +x "$PREFIX/tmp/ng"
 - Erros de léxico, sintaxe ou execução são exibidos sem encerrar o REPL.
 
 ```text
-NG v4.2
+NG v4.3
 REPL interativo. Digite 'sair' ou Ctrl+D para encerrar.
 > Nome = "Miguel"
 > Funcao Saudacao(N) [

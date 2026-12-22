@@ -230,6 +230,35 @@ if echo "$OUT" | grep -qx "vulkan"; then
 fi
 
 # ------------------------------------------------------------------
+echo "== precedencia de NG_NEXUS_RENDERIZADOR e D3D10 honesto"
+cat > "$TMP/precedencia.ng" <<'EOF'
+Importar @graphics
+Graphics.UsarBackend("null")
+Print Graphics.Configurar(64, 32, "PREC", "vulkan")
+Print Graphics.Abrir()
+Print "R=" + Graphics.Renderizador()
+Print Graphics.Fechar()
+EOF
+OUT="$(NG_NEXUS_RENDERIZADOR=cpu NG_NEXUS_BACKEND=null "$BIN" "$TMP/precedencia.ng" 2>&1)" \
+    || falhou "precedencia de ambiente falhou: $OUT"
+echo "$OUT" | grep -qx "R=cpu" || falhou "NG_NEXUS_RENDERIZADOR=cpu nao venceu Configurar(vulkan): $OUT"
+
+cat > "$TMP/d3d10.ng" <<'EOF'
+Importar @graphics
+Graphics.UsarBackend("null")
+Print Graphics.Configurar(64, 32, "DX", "d3d10")
+Print Graphics.Abrir()
+Print "R=" + Graphics.Renderizador()
+Print "E=" + Graphics.Erro()
+Print Graphics.Fechar()
+EOF
+OUT="$(NG_NEXUS_BACKEND=null "$BIN" "$TMP/d3d10.ng" 2>&1)" || falhou "teste d3d10 falhou: $OUT"
+echo "$OUT" | grep -Eq "^R=(cpu|d3d10)$" || falhou "renderizador inesperado para d3d10: $OUT"
+if echo "$OUT" | grep -qx "R=cpu"; then
+    echo "$OUT" | grep -qi "^E=.*indisponivel" || falhou "fallback d3d10 sem aviso honesto: $OUT"
+fi
+
+# ------------------------------------------------------------------
 echo "== exemplo graficos_3d_terminal.ng (engrenagens no terminal)"
 OUT="$(NG_NEXUS_TERM_ASCII=1 NG_NEXUS_TERM_LARGURA=80 NG_NEXUS_TERM_ALTURA=24 NG_NEXUS_MAX_QUADROS=4 \
         "$BIN" exemplos/graficos_3d_terminal.ng 2>&1)" || falhou "exemplo 3D terminal falhou: $OUT"

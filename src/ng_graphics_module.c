@@ -176,16 +176,18 @@ static NGValue g_configurar(NGInterpreter* interp, NGValue* args, size_t argc) {
             else if (r && (strcmp(r, "cpu") == 0)) cfg.renderizador = NG_NEXUS_RENDER_CPU;
             else if (r && (strcmp(r, "vulkan") == 0)) cfg.renderizador = NG_NEXUS_RENDER_VULKAN;
             else if (r && (strcmp(r, "opengl") == 0)) cfg.renderizador = NG_NEXUS_RENDER_OPENGL;
+            else if (r && (strcmp(r, "d3d10") == 0 || strcmp(r, "dx10") == 0 ||
+                           strcmp(r, "directx10") == 0 || strcmp(r, "direct3d10") == 0)) cfg.renderizador = NG_NEXUS_RENDER_D3D10;
             else {
                 falha(interp, "Configurar",
-                      "Renderizador deve ser \"auto\", \"cpu\", \"vulkan\" ou \"opengl\".",
+                      "Renderizador deve ser \"auto\", \"cpu\", \"vulkan\", \"opengl\", \"d3d10\" ou \"direct3d10\".",
                       "Sem GPU compativel, o pedido cai para o outro renderer ou CPU.");
                 return ng_val_null();
             }
         } else if (args[3].type == NG_VAL_NUMBER) {
             int r = (int)args[3].as.number;
-            if (r < 0 || r > 3) {
-                falha(interp, "Configurar", "Renderizador numerico invalido (0=auto, 1=cpu, 2=vulkan, 3=opengl).", NULL);
+            if (r < 0 || r > 4) {
+                falha(interp, "Configurar", "Renderizador numerico invalido (0=auto, 1=cpu, 2=vulkan, 3=opengl, 4=d3d10).", NULL);
                 return ng_val_null();
             }
             cfg.renderizador = (NGNexusRenderizador)r;

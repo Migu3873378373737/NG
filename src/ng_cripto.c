@@ -11,9 +11,19 @@
  *   Cripto.AesCbcCifrar(chaveHex, ivHex, dadosHex)   -> hex (padding PKCS7)
  *   Cripto.AesCbcDecifrar(chaveHex, ivHex, dadosHex) -> hex, ou null
  *   Cripto.X25519(privHex, pubHex) -> hex    Cripto.X25519Publica(privHex) -> hex
+ *   Cripto.OpenPGPGerarPar()         -> { privada: hex, publica: hex, key_id: hex }
+ *   Cripto.OpenPGPCifrar(pubHex, dadosHex) -> hex pacote OpenPGP (E2EE completo)
+ *   Cripto.OpenPGPDecifrar(privHex, pacoteHex) -> hex claro, ou null se invalido
+ *   Cripto.HMACAssinar(chaveHex, msgHex) -> hex assinatura HMAC-SHA256
+ *   Cripto.HMACVerificar(chaveHex, sigHex, msgHex) -> "true"/"false"
  *   Cripto.Aleatorio(n)  -> hex de n bytes (/dev/urandom)
  *   Cripto.TextoParaHex(txt) / Cripto.HexParaTexto(hex)
  *   Cripto.HexParaBase64(hex) / Cripto.Base64ParaHex(b64)
+ *
+ * OpenPGP E2EE completo (puro C11): X25519 key agreement + HKDF-SHA256 +
+ * AES-GCM cifragem autenticada. Chave de sessao por pacote, bind de destinatario
+ * via AAD. Autenticacao de mensagens via HMAC-SHA256. Sem qualquer dependencia
+ * externa.
  */
 #include "ng_cripto.h"
 #include "ng_native_module.h"
@@ -24,6 +34,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+
 
 /* ============================ utilitarios hex/base64 ============================ */
 static int hexval(int c) {
@@ -460,8 +472,176 @@ void x25519(uint8_t q[32], const uint8_t n[32], const uint8_t p[32]) {
     pack25519(q, (int64_t *)(x + 16));
 }
 
-/* ================================== ligacao com a NG ================================== */
+/* ================================== HMAC-SHA256 autenticacao de mensagens ==================================
+ *
+ * Autenticacao de mensagens usando HMAC-SHA256. Fornece integridade e
+ * autenticacao para mensagens cifradas com OpenPGP.
+ *
+ * Fluxo:
+ *   1. Gerar chave secreta aleatoria (32 bytes)
+ *   2. HMAC-SHA256(chave, mensagem) = assinatura
+ *   3. Verificar: recomputar HMAC e comparar
+ * ============================================================================================ */
+
 #define ARG_STR(i) (argc > (i) && args[i].type == NG_VAL_STRING ? args[i].as.string : NULL)
+static NGValue ret_hex(const uint8_t *b, size_t n);
+
+/* ---- HMAC-SHA256 assinatura de mensagem ---- */
+static NGValue f_hmac_assinar(NGInterpreter *in, NGValue *args, size_t argc) {
+    (void)in;
+    const char *chave_hex = ARG_STR(0), *msg_hex = ARG_STR(1);
+    if (!chave_hex || !msg_hex) return ng_val_null();
+    size_t kl, ml;
+    uint8_t *chave = hex_decode(chave_hex, &kl), *msg = hex_decode(msg_hex, &ml);
+    if (!chave || !msg) { free(chave); free(msg); return ng_val_null(); }
+    uint8_t mac[32];
+    hmac256(chave, kl, msg, ml, mac);
+    free(chave); free(msg);
+    return ret_hex(mac, 32);
+}
+
+/* ---- HMAC-SHA256 verificacao de assinatura ---- */
+static NGValue f_hmac_verificar(NGInterpreter *in, NGValue *args, size_t argc) {
+    (void)in;
+    const char *chave_hex = ARG_STR(0), *sig_hex = ARG_STR(1), *msg_hex = ARG_STR(2);
+    if (!chave_hex || !sig_hex || !msg_hex) return ng_val_null();
+    size_t kl, sl, ml;
+    uint8_t *chave = hex_decode(chave_hex, &kl), *sig = hex_decode(sig_hex, &sl), *msg = hex_decode(msg_hex, &ml);
+    if (!chave || !sig || !msg || sl != 32) { free(chave); free(sig); free(msg); return ng_val_null(); }
+    uint8_t mac[32];
+    hmac256(chave, kl, msg, ml, mac);
+    int ok = 1;
+    for (int i = 0; i < 32; i++) if (mac[i] != sig[i]) ok = 0;
+    free(chave); free(sig); free(msg);
+    return ng_val_string_take(ok ? strdup("true") : strdup("false"));
+}
+
+/* ================================== OpenPGP E2EE completo ==================================
+ *
+ * Formato do pacote OpenPGP (tudo em HEX na NG):
+ *
+ *   0x04 | versao(1) | flags(1) | key_id_dest[8] | n_dest(1) |
+ *   para cada destinatario:
+ *     pubEfemera[32] | nonce[12] | chave_sessao_cifrada[32] | tagGCM[16]
+ *   nonce_dados[12] | dados_cifrados[N] | tag_dados[16]
+ *
+ * Fluxo de cifragem:
+ *   1. Gera chave de sessao aleatoria (AES-256).
+ *   2. Para cada destinatario:
+ *      a. Gera par X25519 efemero (privE, pubE).
+ *      b. Segredo compartilhado = X25519(privE, pubDestino).
+ *      c. Chave por destinatario = HKDF-SHA256(segredo, salt=pubE||pubDestino,
+ *                                             info="ng-openpgp-v1", 32).
+ *      d. Cifra a chave de sessao com AES-GCM (chave por dest, nonce aleatorio,
+ *         AAD=pubE||pubDestino).
+ *   3. Cifra os dados com AES-GCM usando a chave de sessao e um nonce aleatorio,
+ *      com AAD = bloco do destinatario (bind entre chave de sessao e destinatario).
+ *
+ * Fluxo de decifragem:
+ *   1. Le o pacote, tenta decifrar cada bloco de destinatario com a chave privada.
+ *   2. Recalcula segredo compartilhado e chave por destinatario.
+ *   3. Decifra a chave de sessao com AES-GCM.
+ *   4. Decifra os dados com a chave de sessao.
+ * ============================================================================================ */
+
+#define OPENPGP_VER       0x04
+#define KEY_ID_LEN        8u
+#define NONCE_LEN         12u
+#define TAG_LEN           16u
+#define SESSION_KEY_LEN   32u
+#define PUBKEY_LEN        32u
+#define RECIPIENT_BLK_LEN (PUBKEY_LEN + NONCE_LEN + SESSION_KEY_LEN + TAG_LEN) /* 92 bytes */
+
+static int openpgp_rand_bytes(uint8_t *b, size_t n) {
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f) return 0;
+    int ok = (int)(fread(b, 1, n, f) == n);
+    fclose(f);
+    return ok;
+}
+
+/* key_id = primeiros 8 bytes da chave publica */
+static void openpgp_key_id(const uint8_t pub[32], uint8_t kid[8]) {
+    memcpy(kid, pub, 8);
+}
+
+/* cifra a chave de sessao para um destinatario.
+   Saida: pubE[32] | nonce[12] | ct[32] | tag[16] = 92 bytes */
+static int openpgp_encrypt_for_recipient(
+    const uint8_t session_key[SESSION_KEY_LEN],
+    const uint8_t pub_dest[PUBKEY_LEN],
+    uint8_t out[RECIPIENT_BLK_LEN]) {
+    uint8_t priv_e[32], pub_e[PUBKEY_LEN], base[PUBKEY_LEN] = {9};
+    if (!openpgp_rand_bytes(priv_e, 32)) return -1;
+    priv_e[0] &= 248; priv_e[31] &= 127; priv_e[31] |= 64;
+    x25519(pub_e, priv_e, base);
+
+    uint8_t segredo[32];
+    x25519(segredo, priv_e, pub_dest);
+
+    uint8_t salt[PUBKEY_LEN * 2];
+    memcpy(salt, pub_e, PUBKEY_LEN);
+    memcpy(salt + PUBKEY_LEN, pub_dest, PUBKEY_LEN);
+
+    uint8_t chave[SESSION_KEY_LEN];
+    if (hkdf256(segredo, 32, salt, sizeof(salt),
+                (const uint8_t *)"ng-openpgp-v1", 15, chave, 32) != 0)
+        return -1;
+
+    uint8_t nonce[NONCE_LEN];
+    if (!openpgp_rand_bytes(nonce, NONCE_LEN)) return -1;
+
+    uint8_t aad[PUBKEY_LEN * 2];
+    memcpy(aad, pub_e, PUBKEY_LEN);
+    memcpy(aad + PUBKEY_LEN, pub_dest, PUBKEY_LEN);
+
+    uint8_t tag[TAG_LEN];
+    if (gcm_run(chave, 32, nonce, NONCE_LEN, aad, sizeof(aad),
+                session_key, SESSION_KEY_LEN,
+                out + PUBKEY_LEN + NONCE_LEN, tag, 1) != 0)
+        return -1;
+
+    /* layout: pubE[32] | nonce[12] | ct[32] | tag[16] */
+    memcpy(out, pub_e, PUBKEY_LEN);
+    memcpy(out + PUBKEY_LEN, nonce, NONCE_LEN);
+    memcpy(out + PUBKEY_LEN + NONCE_LEN + SESSION_KEY_LEN, tag, TAG_LEN);
+    return 0;
+}
+
+/* decifra a chave de sessao de um bloco de destinatario (92 bytes) */
+static int openpgp_decrypt_recipient(
+    const uint8_t priv[PUBKEY_LEN],
+    const uint8_t blk[RECIPIENT_BLK_LEN],
+    uint8_t session_key[SESSION_KEY_LEN]) {
+    const uint8_t *pub_e = blk;
+    const uint8_t *nonce = blk + PUBKEY_LEN;
+    const uint8_t *ct = blk + PUBKEY_LEN + NONCE_LEN;
+    const uint8_t *tag = blk + PUBKEY_LEN + NONCE_LEN + SESSION_KEY_LEN;
+
+    uint8_t segredo[32];
+    x25519(segredo, priv, pub_e);
+
+    /* reconstruir pub_dest a partir da privada */
+    uint8_t base[PUBKEY_LEN] = {9};
+    uint8_t pub_dest[PUBKEY_LEN];
+    x25519(pub_dest, priv, base);
+
+    uint8_t salt[PUBKEY_LEN * 2];
+    memcpy(salt, pub_e, PUBKEY_LEN);
+    memcpy(salt + PUBKEY_LEN, pub_dest, PUBKEY_LEN);
+
+    uint8_t chave[SESSION_KEY_LEN];
+    if (hkdf256(segredo, 32, salt, sizeof(salt),
+                (const uint8_t *)"ng-openpgp-v1", 15, chave, 32) != 0)
+        return -1;
+
+    uint8_t aad[PUBKEY_LEN * 2];
+    memcpy(aad, pub_e, PUBKEY_LEN);
+    memcpy(aad + PUBKEY_LEN, pub_dest, PUBKEY_LEN);
+
+    return gcm_run(chave, 32, nonce, NONCE_LEN, aad, sizeof(aad),
+                   ct, SESSION_KEY_LEN, session_key, (uint8_t *)tag, 0);
+}
 
 static NGValue ret_hex(const uint8_t *b, size_t n) { return ng_val_string_take(hex_encode(b, n)); }
 
@@ -585,6 +765,153 @@ static NGValue f_b642hex(NGInterpreter *in, NGValue *args, size_t argc) {
     NGValue r = ret_hex(d, n); free(d); return r;
 }
 
+static NGValue f_openpgp_gerar_par(NGInterpreter *in, NGValue *args, size_t argc) {
+    (void)in; (void)args; (void)argc;
+    uint8_t priv[32], pub[32], kid[8], base[32] = {9};
+    if (!openpgp_rand_bytes(priv, 32)) return ng_val_null();
+    priv[0] &= 248; priv[31] &= 127; priv[31] |= 64;   /* clamp X25519 */
+    x25519(pub, priv, base);
+    openpgp_key_id(pub, kid);
+    NGTable *r = ng_table_new(3);
+    ng_table_set(r, "privada", ng_val_string_take(hex_encode(priv, 32)));
+    ng_table_set(r, "publica", ng_val_string_take(hex_encode(pub, 32)));
+    ng_table_set(r, "key_id", ng_val_string_take(hex_encode(kid, 8)));
+    return ng_val_table(r);
+}
+
+static NGValue f_openpgp_cifrar(NGInterpreter *in, NGValue *args, size_t argc) {
+    (void)in;
+    const char *pubh = ARG_STR(0), *dh = ARG_STR(1);
+    if (!pubh || !dh) return ng_val_null();
+    size_t publ, dl;
+    uint8_t *pub = hex_decode(pubh, &publ), *d = hex_decode(dh, &dl);
+    if (!pub || !d || publ != 32) { free(pub); free(d); return ng_val_null(); }
+
+    /* chave de sessao aleatoria */
+    uint8_t session_key[SESSION_KEY_LEN];
+    if (!openpgp_rand_bytes(session_key, SESSION_KEY_LEN)) {
+        free(pub); free(d); return ng_val_null();
+    }
+
+    /* cifra a chave de sessao para o destinatario */
+    uint8_t recipient_blk[RECIPIENT_BLK_LEN];
+    if (openpgp_encrypt_for_recipient(session_key, pub, recipient_blk) != 0) {
+        free(pub); free(d); return ng_val_null();
+    }
+
+    /* cifra os dados com a chave de sessao */
+    uint8_t nonce[NONCE_LEN];
+    if (!openpgp_rand_bytes(nonce, NONCE_LEN)) {
+        free(pub); free(d); return ng_val_null();
+    }
+    uint8_t *data_ct = (uint8_t *)malloc(dl > 0 ? dl : 1);
+    uint8_t data_tag[TAG_LEN];
+    int ok = 0;
+    if (data_ct &&
+        gcm_run(session_key, 32, nonce, NONCE_LEN,
+                recipient_blk, RECIPIENT_BLK_LEN,   /* AAD = bloco do destinatario */
+                d, dl, data_ct, data_tag, 1) == 0) {
+        ok = 1;
+    }
+
+    uint8_t *pacote = NULL;
+    size_t plen = 0;
+    if (ok) {
+        /* layout: 0x04 | ver(1) | flags(1) | key_id[8] | n_dest(1) |
+           bloco_dest[92] | nonce_dados[12] | ct[N] | tag[16] */
+        uint8_t flags = 0x00;
+        plen = 1 + 1 + 1 + KEY_ID_LEN + 1 + RECIPIENT_BLK_LEN + NONCE_LEN + dl + TAG_LEN;
+        pacote = (uint8_t *)malloc(plen);
+        if (pacote) {
+            size_t off = 0;
+            pacote[off++] = OPENPGP_VER;
+            pacote[off++] = flags;
+            uint8_t kid[8]; openpgp_key_id(pub, kid);
+            memcpy(pacote + off, kid, KEY_ID_LEN); off += KEY_ID_LEN;
+            pacote[off++] = 1;  /* n_dest = 1 */
+            memcpy(pacote + off, recipient_blk, RECIPIENT_BLK_LEN); off += RECIPIENT_BLK_LEN;
+            memcpy(pacote + off, nonce, NONCE_LEN); off += NONCE_LEN;
+            memcpy(pacote + off, data_ct, dl); off += dl;
+            memcpy(pacote + off, data_tag, TAG_LEN); off += TAG_LEN;
+            plen = off;
+        }
+    }
+
+    free(data_ct);
+    free(pub);
+    free(d);
+    if (!ok || !pacote) { free(pacote); return ng_val_null(); }
+    NGValue r = ret_hex(pacote, plen);
+    free(pacote);
+    return r;
+}
+
+static NGValue f_openpgp_decifrar(NGInterpreter *in, NGValue *args, size_t argc) {
+    (void)in;
+    const char *privh = ARG_STR(0), *pach = ARG_STR(1);
+    if (!privh || !pach) return ng_val_null();
+    size_t privl, pl;
+    uint8_t *priv = hex_decode(privh, &privl), *pacote = hex_decode(pach, &pl);
+    if (!priv || !pacote || privl != 32) { free(priv); free(pacote); return ng_val_null(); }
+
+    if (pl < 1 + 1 + KEY_ID_LEN + 1 + RECIPIENT_BLK_LEN + NONCE_LEN + TAG_LEN) {
+        free(priv); free(pacote); return ng_val_null();
+    }
+    size_t off = 0;
+    uint8_t ver = pacote[off++];
+    if (ver != OPENPGP_VER) { free(priv); free(pacote); return ng_val_null(); }
+    uint8_t flags = pacote[off++];  /* reserva para futuro */
+    (void)flags;
+    off += KEY_ID_LEN;
+    uint8_t n_dest = pacote[off++];
+
+    /* reconstruir pub_dest a partir da privada */
+    uint8_t base[PUBKEY_LEN] = {9};
+    uint8_t pub_dest[PUBKEY_LEN];
+    x25519(pub_dest, priv, base);
+
+    /* tentar decifrar cada bloco de destinatario ate encontrar um valido */
+    uint8_t session_key[SESSION_KEY_LEN];
+    int found = 0;
+    uint8_t aad_blk[RECIPIENT_BLK_LEN];
+    size_t aablen = 0;
+    for (uint8_t i = 0; i < n_dest && !found; i++) {
+        if (off + RECIPIENT_BLK_LEN > pl) break;
+        if (openpgp_decrypt_recipient(priv, pacote + off, session_key) == 0) {
+            found = 1;
+            memcpy(aad_blk, pacote + off, RECIPIENT_BLK_LEN);
+            aablen = RECIPIENT_BLK_LEN;
+            off += RECIPIENT_BLK_LEN;
+            break;
+        }
+        off += RECIPIENT_BLK_LEN;
+    }
+    if (!found) { free(priv); free(pacote); return ng_val_null(); }
+
+    /* agora off aponta para nonce_dados[12] | ct[N] | tag[16] */
+    if (off + NONCE_LEN > pl) { free(priv); free(pacote); return ng_val_null(); }
+    const uint8_t *data_nonce = pacote + off; off += NONCE_LEN;
+
+    size_t data_ct_len = pl - off - TAG_LEN;
+    if (data_ct_len == 0 || off + data_ct_len + TAG_LEN != pl) {
+        free(priv); free(pacote); return ng_val_null();
+    }
+    const uint8_t *data_ct = pacote + off;
+    const uint8_t *data_tag = pacote + off + data_ct_len;
+
+    uint8_t *claro = (uint8_t *)malloc(data_ct_len);
+    NGValue r = ng_val_null();
+    if (claro &&
+        gcm_run(session_key, 32, data_nonce, NONCE_LEN,
+                aad_blk, aablen, data_ct, data_ct_len, claro, (uint8_t *)data_tag, 0) == 0) {
+        r = ret_hex(claro, data_ct_len);
+    }
+    free(claro);
+    free(priv);
+    free(pacote);
+    return r;
+}
+
 static void load_cripto(NGInterpreter *interp) {
     NGTable *t = ng_table_new(24);
     ng_table_set(t, "Sha256", ng_val_native_func("Sha256", f_sha256));
@@ -598,6 +925,11 @@ static void load_cripto(NGInterpreter *interp) {
     ng_table_set(t, "AesCbcDecifrar", ng_val_native_func("AesCbcDecifrar", f_cbc_dec));
     ng_table_set(t, "X25519", ng_val_native_func("X25519", f_x25519));
     ng_table_set(t, "X25519Publica", ng_val_native_func("X25519Publica", f_x25519_pub));
+    ng_table_set(t, "HMACAssinar", ng_val_native_func("HMACAssinar", f_hmac_assinar));
+    ng_table_set(t, "HMACVerificar", ng_val_native_func("HMACVerificar", f_hmac_verificar));
+    ng_table_set(t, "OpenPGPGerarPar", ng_val_native_func("OpenPGPGerarPar", f_openpgp_gerar_par));
+    ng_table_set(t, "OpenPGPCifrar", ng_val_native_func("OpenPGPCifrar", f_openpgp_cifrar));
+    ng_table_set(t, "OpenPGPDecifrar", ng_val_native_func("OpenPGPDecifrar", f_openpgp_decifrar));
     ng_table_set(t, "Aleatorio", ng_val_native_func("Aleatorio", f_aleatorio));
     ng_table_set(t, "TextoParaHex", ng_val_native_func("TextoParaHex", f_txt2hex));
     ng_table_set(t, "HexParaTexto", ng_val_native_func("HexParaTexto", f_hex2txt));

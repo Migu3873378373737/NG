@@ -176,6 +176,8 @@ static bool desenhar_regiao(NGNexusCtx* ctx, NGNexusTextura* t,
                             int sx, int sy, int sw, int sh,
                             int dx, int dy, int dw, int dh) {
     if (sw <= 0 || sh <= 0) return false;
+    /* Texturas 2D escrevem no fb CPU: drena 3D GPU pendente antes. */
+    ng_nexus_gpu_flush_pendente(ctx);
     if (sx < 0) { sw += sx; sx = 0; }
     if (sy < 0) { sh += sy; sy = 0; }
     if (sx >= t->largura || sy >= t->altura) return false;

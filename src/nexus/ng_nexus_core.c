@@ -122,6 +122,54 @@ static double agora(void) {
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
+static const char* render_nome(NGNexusRenderizador r) {
+    switch (r) {
+        case NG_NEXUS_RENDER_VULKAN: return "vulkan";
+        case NG_NEXUS_RENDER_OPENGL: return "opengl";
+        case NG_NEXUS_RENDER_D3D10:  return "d3d10";
+        case NG_NEXUS_RENDER_CPU:    return "cpu";
+        default:                     return "auto";
+    }
+}
+
+static bool parse_render_nome(const char* s, NGNexusRenderizador* out) {
+    if (!s || !out) return false;
+    char buf[32];
+    size_t n = strlen(s);
+    if (n == 0 || n >= sizeof(buf)) return false;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        buf[i] = c;
+    }
+    buf[n] = 0;
+    if (strcmp(buf, "auto") == 0) { *out = NG_NEXUS_RENDER_AUTO; return true; }
+    if (strcmp(buf, "cpu") == 0 || strcmp(buf, "software") == 0) { *out = NG_NEXUS_RENDER_CPU; return true; }
+    if (strcmp(buf, "vulkan") == 0 || strcmp(buf, "vk") == 0) { *out = NG_NEXUS_RENDER_VULKAN; return true; }
+    if (strcmp(buf, "opengl") == 0 || strcmp(buf, "gl") == 0 || strcmp(buf, "gles") == 0) {
+        *out = NG_NEXUS_RENDER_OPENGL; return true;
+    }
+    if (strcmp(buf, "d3d10") == 0 || strcmp(buf, "dx10") == 0 ||
+        strcmp(buf, "directx10") == 0 || strcmp(buf, "direct3d10") == 0) {
+        *out = NG_NEXUS_RENDER_D3D10; return true;
+    }
+    return false;
+}
+
+/* NG_NEXUS_RENDERIZADOR tem precedencia sobre Graphics.Configurar(). */
+static void aplicar_env_renderizador(NGNexusCtx* ctx, bool avisar_invalido) {
+    const char* env = getenv("NG_NEXUS_RENDERIZADOR");
+    if (!env || !*env) return;
+    NGNexusRenderizador r;
+    if (parse_render_nome(env, &r)) {
+        ctx->renderizador = r;
+        if (ctx->aviso_gpu && r != NG_NEXUS_RENDER_CPU) ctx->aviso_gpu = false;
+    } else if (avisar_invalido && ctx->erro[0] == '\0') {
+        ng_nexus_definir_erro_fmt(ctx,
+            "NG_NEXUS_RENDERIZADOR invalido ('%s'); mantendo renderizador configurado.", env);
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Ciclo de vida                                                       */
 /* ------------------------------------------------------------------ */
@@ -202,6 +250,7 @@ bool ng_nexus_configurar(const NGNexusConfig* cfg) {
     ctx->fps_alvo = cfg->fps_alvo > 0 ? cfg->fps_alvo : 0;
     ctx->estado = NG_NEXUS_ESTADO_CONFIGURADO;
     ng_nexus_definir_erro(ctx, "");
+    aplicar_env_renderizador(ctx, true);
 
     ng_nexus_trava_unlock(&ctx->trava);
     return true;
@@ -243,14 +292,100 @@ static const NGNexusBackend* escolher_backend(NGNexusCtx* ctx, char* erro, size_
     return NULL;
 }
 
-/* Tabela de renderers GPU (Vulkan/OpenGL) atras da interface fina acima. */
+/* Tabela de renderers GPU (Vulkan/OpenGL/D3D10) atras da interface fina acima. */
 static const NGNexusGpuOps OPS_VULKAN = { ng_vk_init, ng_vk_process, ng_vk_shutdown, ng_vk_ready, ng_vk_info };
 static const NGNexusGpuOps OPS_OPENGL = { ng_gpu_init, ng_gpu_process, ng_gpu_shutdown, ng_gpu_ready, ng_gpu_info };
+static const NGNexusGpuOps OPS_D3D10  = { ng_d3d10_init, ng_d3d10_process, ng_d3d10_shutdown, ng_d3d10_ready, ng_d3d10_info };
 
 const NGNexusGpuOps* ng_rend_ops(NGNexusRenderizador r) {
     if (r == NG_NEXUS_RENDER_VULKAN) return &OPS_VULKAN;
     if (r == NG_NEXUS_RENDER_OPENGL) return &OPS_OPENGL;
+    if (r == NG_NEXUS_RENDER_D3D10) return &OPS_D3D10;
     return NULL;
+}
+
+/* Despacho generico da rasterizacao 3D GPU (OpenGL ES, Vulkan ou D3D10). */
+bool ng_gpu_raster_ativo(void) {
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_VULKAN) return ng_vk_raster_ativo();
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_OPENGL) return ng_gles_raster_ativo();
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_D3D10) return ng_d3d10_raster_ativo();
+    return false;
+}
+
+const char* ng_gpu_raster_motivo(void) {
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_VULKAN) return ng_vk_raster_motivo();
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_OPENGL) return ng_gles_raster_motivo();
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_D3D10) return ng_d3d10_raster_motivo();
+    return "nenhum renderizador GPU ativo";
+}
+
+bool ng_gpu_raster_malha(int malha_id, const NGNexusVertice3D* verts, size_t n_verts,
+                         uintptr_t* out_vbo, size_t* out_n) {
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_VULKAN)
+        return ng_vk_raster_malha(malha_id, verts, n_verts, out_vbo, out_n);
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_OPENGL)
+        return ng_gles_raster_malha(malha_id, verts, n_verts, out_vbo, out_n);
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_D3D10)
+        return ng_d3d10_raster_malha(malha_id, verts, n_verts, out_vbo, out_n);
+    return false;
+}
+
+bool ng_gpu_raster_enfileirar(const NGNexusGpuRasterCmd* cmd) {
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_VULKAN) return ng_vk_raster_enfileirar(cmd);
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_OPENGL) return ng_gles_raster_enfileirar(cmd);
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_D3D10) return ng_d3d10_raster_enfileirar(cmd);
+    return false;
+}
+
+bool ng_gpu_raster_pendente(void) {
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_VULKAN) return ng_vk_raster_pendente();
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_OPENGL) return ng_gles_raster_pendente();
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_D3D10) return ng_d3d10_raster_pendente();
+    return false;
+}
+
+void ng_gpu_raster_limpar_fila(void) {
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_VULKAN) { ng_vk_raster_limpar_fila(); return; }
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_OPENGL) { ng_gles_raster_limpar_fila(); return; }
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_D3D10) { ng_d3d10_raster_limpar_fila(); return; }
+}
+
+void ng_gpu_raster_invalidar_malha(int malha_id) {
+    /* Apenas o backend ativo tem cache de VBOs; chamar o outro e inofensivo
+       (lista vazia), mas evitamos tocar em contexto nao inicializado. */
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_VULKAN)
+        ng_vk_raster_invalidar_malha(malha_id);
+    else if (g_ctx.renderizador == NG_NEXUS_RENDER_OPENGL)
+        ng_gles_raster_invalidar_malha(malha_id);
+    else if (g_ctx.renderizador == NG_NEXUS_RENDER_D3D10)
+        ng_d3d10_raster_invalidar_malha(malha_id);
+}
+
+/* Drena a fila de rasterizacao 3D GPU para o framebuffer/z-buffer CPU.
+   Em falha registra aviso honesto e desativa a rasterizacao GPU na sessao. */
+void ng_nexus_gpu_flush_pendente(NGNexusCtx* ctx) {
+    bool ok = true;
+    const char* motivo = "";
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_VULKAN && ng_vk_raster_pendente()) {
+        ok = ng_vk_raster_flush(ctx);
+        motivo = ng_vk_raster_motivo();
+        if (!ok) ng_vk_raster_limpar_fila();
+    } else if (g_ctx.renderizador == NG_NEXUS_RENDER_OPENGL && ng_gles_raster_pendente()) {
+        ok = ng_gles_raster_flush(ctx);
+        motivo = ng_gles_raster_motivo();
+        if (!ok) ng_gles_raster_limpar_fila();
+    } else if (g_ctx.renderizador == NG_NEXUS_RENDER_D3D10 && ng_d3d10_raster_pendente()) {
+        ok = ng_d3d10_raster_flush(ctx);
+        motivo = ng_d3d10_raster_motivo();
+        if (!ok) ng_d3d10_raster_limpar_fila();
+    } else {
+        return;
+    }
+    if (!ok && ctx) {
+        ctx->aviso_gpu = true;
+        ng_nexus_definir_erro_fmt(ctx,
+            "Falha na rasterizacao 3D GPU (%s); usando o rasterizador CPU.", motivo);
+    }
 }
 
 bool ng_nexus_abrir(void) {
@@ -282,20 +417,30 @@ bool ng_nexus_abrir(void) {
     ctx->req_l = 0;
     ctx->req_a = 0;
 
-    /* GPU: pedido -> renderer (Vulkan/OpenGL) via interface ng_rend_ops.
-       "auto" tenta Vulkan, depois OpenGL; explicito cai para o outro GPU e
-       entao CPU (software), sempre com aviso honesto. */
+    /* Env pode ter sido definido depois de Configurar(). */
+    aplicar_env_renderizador(ctx, false);
+
+    /* GPU: pedido -> renderer (Vulkan/OpenGL/D3D10) via interface ng_rend_ops.
+       "auto" tenta Vulkan, depois OpenGL e por fim Direct3D 10; explicito
+       Vulkan pode cair para OpenGL, e qualquer GPU sem backend/contexto cai
+       para CPU (software), sempre com aviso honesto. Direct3D 10 explicito
+       tenta apenas D3D10 (em Windows) e entao CPU. */
     if (ctx->renderizador == NG_NEXUS_RENDER_AUTO ||
         ctx->renderizador == NG_NEXUS_RENDER_VULKAN ||
-        ctx->renderizador == NG_NEXUS_RENDER_OPENGL) {
+        ctx->renderizador == NG_NEXUS_RENDER_OPENGL ||
+        ctx->renderizador == NG_NEXUS_RENDER_D3D10) {
         NGNexusRenderizador pedido = ctx->renderizador;
-        NGNexusRenderizador ordem[2];
+        NGNexusRenderizador ordem[3];
         int n_ordem = 0;
         if (pedido == NG_NEXUS_RENDER_OPENGL) {
             ordem[n_ordem++] = NG_NEXUS_RENDER_OPENGL;
-        } else {
+        } else if (pedido == NG_NEXUS_RENDER_D3D10) {
+            ordem[n_ordem++] = NG_NEXUS_RENDER_D3D10;
+        } else if (pedido == NG_NEXUS_RENDER_AUTO || pedido == NG_NEXUS_RENDER_VULKAN) {
             ordem[n_ordem++] = NG_NEXUS_RENDER_VULKAN;
             ordem[n_ordem++] = NG_NEXUS_RENDER_OPENGL;
+            if (pedido == NG_NEXUS_RENDER_AUTO)
+                ordem[n_ordem++] = NG_NEXUS_RENDER_D3D10;
         }
         bool ok = false;
         for (int i = 0; i < n_ordem && !ok; i++) {
@@ -312,7 +457,7 @@ bool ng_nexus_abrir(void) {
                 if (ctx->erro[0] == '\0') {
                     ng_nexus_definir_erro_fmt(ctx,
                         "Renderizador '%s' indisponivel; usando o software renderer (CPU).",
-                        pedido == NG_NEXUS_RENDER_OPENGL ? "opengl" : "vulkan");
+                        render_nome(pedido));
                 }
             }
         } else if (pedido != NG_NEXUS_RENDER_AUTO && ctx->renderizador != pedido) {
@@ -320,8 +465,37 @@ bool ng_nexus_abrir(void) {
             if (ctx->erro[0] == '\0') {
                 ng_nexus_definir_erro_fmt(ctx,
                     "Renderizador '%s' indisponivel; usando '%s' (GPU).",
-                    pedido == NG_NEXUS_RENDER_OPENGL ? "opengl" : "vulkan",
-                    ctx->renderizador == NG_NEXUS_RENDER_OPENGL ? "opengl" : "vulkan");
+                    render_nome(pedido), render_nome(ctx->renderizador));
+            }
+        }
+        if (ok && ctx->renderizador == NG_NEXUS_RENDER_OPENGL) {
+            /* O contexto EGL/GLES2 pode existir so para o passe fullscreen;
+               a rasterizacao 3D GPU depende dos shaders/FBO de geometria. */
+            if (!ng_gles_raster_ativo()) {
+                ctx->aviso_gpu = true;
+                if (ctx->erro[0] == '\0') {
+                    ng_nexus_definir_erro_fmt(ctx,
+                        "Rasterizacao 3D GPU (OpenGL ES) indisponivel (%s); usando CPU para 3D.",
+                        ng_gles_raster_motivo());
+                }
+            }
+        } else if (ok && ctx->renderizador == NG_NEXUS_RENDER_VULKAN) {
+            if (!ng_vk_raster_ativo()) {
+                ctx->aviso_gpu = true;
+                if (ctx->erro[0] == '\0') {
+                    ng_nexus_definir_erro_fmt(ctx,
+                        "Rasterizacao 3D GPU (Vulkan) indisponivel (%s); usando CPU para 3D.",
+                        ng_vk_raster_motivo());
+                }
+            }
+        } else if (ok && ctx->renderizador == NG_NEXUS_RENDER_D3D10) {
+            if (!ng_d3d10_raster_ativo()) {
+                ctx->aviso_gpu = true;
+                if (ctx->erro[0] == '\0') {
+                    ng_nexus_definir_erro_fmt(ctx,
+                        "Rasterizacao 3D GPU (Direct3D 10) indisponivel (%s); usando CPU para 3D.",
+                        ng_d3d10_raster_motivo());
+                }
             }
         }
     }
@@ -394,8 +568,10 @@ bool ng_nexus_fechar(void) {
 
 /* Encerra backend + recursos de sessao (mantem o contexto alocado). */
 static void ng_nexus_encerrar_interno(NGNexusCtx* ctx) {
+    ng_nexus_gpu_flush_pendente(ctx);
     ng_vk_shutdown();           /* libera contexto Vulkan (se criado) */
     ng_gpu_shutdown();          /* libera contexto OpenGL ES (se criado) */
+    ng_d3d10_shutdown();        /* libera dispositivo Direct3D 10 (se criado) */
     if (ctx->backend) {
         if (ctx->backend->fechar) ctx->backend->fechar(ctx);
         /* O backend libera o proprio estado em backend_dados. */
@@ -419,6 +595,7 @@ void ng_nexus_shutdown(void) {
     }
     ng_vk_shutdown();
     ng_gpu_shutdown();
+    ng_d3d10_shutdown();
     /* Texturas e superficie: liberados de verdade (maior custo de memoria). */
     for (int i = 0; i < ctx->texturas_cap; i++) {
         free(ctx->texturas[i].pixels);
@@ -459,6 +636,7 @@ const char* ng_nexus_renderizador_atual(void) {
     if (!g_ctx.inicializado) return "cpu";
     if (g_ctx.renderizador == NG_NEXUS_RENDER_VULKAN) return "vulkan";
     if (g_ctx.renderizador == NG_NEXUS_RENDER_OPENGL) return "opengl";
+    if (g_ctx.renderizador == NG_NEXUS_RENDER_D3D10) return "d3d10";
     return "cpu";
 }
 
@@ -535,6 +713,7 @@ void ng_nexus_aplicar_redimensionamento(NGNexusCtx* ctx) {
     ctx->req_a = 0;
     if (l < NG_NEXUS_DIM_MIN || a < NG_NEXUS_DIM_MIN) return;
     if (l == ctx->fb_l && a == ctx->fb_a) return;
+    ng_nexus_gpu_flush_pendente(ctx);
 
     uint32_t* novo_fb = (uint32_t*)calloc((size_t)l * (size_t)a, sizeof(uint32_t));
     float* novo_zb = (float*)malloc((size_t)l * (size_t)a * sizeof(float));
@@ -583,6 +762,9 @@ bool ng_nexus_atualizar(void) {
         ng_nexus_trava_unlock(&ctx->trava);
         return false;
     }
+
+    /* 0. Drena desenhos 3D GPU acumulados neste quadro (cor+depth -> CPU). */
+    ng_nexus_gpu_flush_pendente(ctx);
 
     /* 0a. Redimensionamento pedido pelo backend (superficie/zbuf/clip/projecao). */
     ng_nexus_aplicar_redimensionamento(ctx);
@@ -819,14 +1001,20 @@ NGNexusCor ng_nexus_pixel_unpack(NGNexusPixel p) {
 }
 
 NGNexusPixel* ng_nexus_framebuffer(int* largura, int* altura) {
+    NGNexusCtx* ctx = ng_nexus_ctx();
+    ng_nexus_trava_lock(&ctx->trava);
+    ng_nexus_gpu_flush_pendente(ctx);
     if (largura) *largura = g_ctx.fb_l;
     if (altura) *altura = g_ctx.fb_a;
-    return g_ctx.fb;
+    NGNexusPixel* fb = g_ctx.fb;
+    ng_nexus_trava_unlock(&ctx->trava);
+    return fb;
 }
 
 bool ng_nexus_salvar_frame(const char* caminho) {
     NGNexusCtx* ctx = ng_nexus_ctx();
     ng_nexus_trava_lock(&ctx->trava);
+    ng_nexus_gpu_flush_pendente(ctx);
     if (!ctx->fb) {
         ng_nexus_definir_erro(ctx, "Nao ha superficie de renderizacao (chame Abrir()).");
         ng_nexus_trava_unlock(&ctx->trava);
@@ -932,6 +1120,7 @@ void ng_nexus_limpar(NGNexusCor cor) {
     NGNexusCtx* ctx = ng_nexus_ctx();
     if (!ctx->fb) return;
     ng_nexus_trava_lock(&ctx->trava);
+    ng_nexus_gpu_flush_pendente(ctx);
     ng_nexus_render_limpar(ctx, cor);
     ng_nexus_3d_limpar_profundidade_ctx(ctx);  /* clear de cor+depth (no-op sem zbuf) */
     ng_nexus_trava_unlock(&ctx->trava);
@@ -941,6 +1130,7 @@ void ng_nexus_pixel(int x, int y, NGNexusCor cor) {
     NGNexusCtx* ctx = ng_nexus_ctx();
     if (!ctx->fb) return;
     ng_nexus_trava_lock(&ctx->trava);
+    ng_nexus_gpu_flush_pendente(ctx);
     ng_nexus_render_pixel(ctx, x, y, cor);
     ng_nexus_trava_unlock(&ctx->trava);
 }
@@ -949,6 +1139,7 @@ void ng_nexus_linha(int x1, int y1, int x2, int y2, NGNexusCor cor) {
     NGNexusCtx* ctx = ng_nexus_ctx();
     if (!ctx->fb) return;
     ng_nexus_trava_lock(&ctx->trava);
+    ng_nexus_gpu_flush_pendente(ctx);
     ng_nexus_render_linha(ctx, x1, y1, x2, y2, cor);
     ng_nexus_trava_unlock(&ctx->trava);
 }
@@ -957,6 +1148,7 @@ void ng_nexus_retangulo(int x, int y, int l, int a, NGNexusCor cor, bool preench
     NGNexusCtx* ctx = ng_nexus_ctx();
     if (!ctx->fb) return;
     ng_nexus_trava_lock(&ctx->trava);
+    ng_nexus_gpu_flush_pendente(ctx);
     ng_nexus_render_retangulo(ctx, x, y, l, a, cor, preenchido);
     ng_nexus_trava_unlock(&ctx->trava);
 }
@@ -965,6 +1157,7 @@ void ng_nexus_circulo(int cx, int cy, int raio, NGNexusCor cor, bool preenchido)
     NGNexusCtx* ctx = ng_nexus_ctx();
     if (!ctx->fb) return;
     ng_nexus_trava_lock(&ctx->trava);
+    ng_nexus_gpu_flush_pendente(ctx);
     ng_nexus_render_circulo(ctx, cx, cy, raio, cor, preenchido);
     ng_nexus_trava_unlock(&ctx->trava);
 }
@@ -974,6 +1167,7 @@ void ng_nexus_triangulo(int x1, int y1, int x2, int y2, int x3, int y3,
     NGNexusCtx* ctx = ng_nexus_ctx();
     if (!ctx->fb) return;
     ng_nexus_trava_lock(&ctx->trava);
+    ng_nexus_gpu_flush_pendente(ctx);
     ng_nexus_render_triangulo(ctx, x1, y1, x2, y2, x3, y3, cor, preenchido);
     ng_nexus_trava_unlock(&ctx->trava);
 }
@@ -982,6 +1176,7 @@ void ng_nexus_texto(int x, int y, const char* texto, NGNexusCor cor, int escala)
     NGNexusCtx* ctx = ng_nexus_ctx();
     if (!ctx->fb || !texto) return;
     ng_nexus_trava_lock(&ctx->trava);
+    ng_nexus_gpu_flush_pendente(ctx);
     ng_nexus_render_texto(ctx, x, y, texto, cor, escala);
     ng_nexus_trava_unlock(&ctx->trava);
 }
