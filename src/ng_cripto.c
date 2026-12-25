@@ -34,6 +34,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
+
+#ifdef NG_HAS_OPENSSL
+#include <openssl/evp.h>
+#include <openssl/rand.h>
+#include <openssl/hmac.h>
+#include <openssl/crypto.h>
+#endif
 
 
 
@@ -585,7 +593,7 @@ static int openpgp_encrypt_for_recipient(
 
     uint8_t chave[SESSION_KEY_LEN];
     if (hkdf256(segredo, 32, salt, sizeof(salt),
-                (const uint8_t *)"ng-openpgp-v1", 15, chave, 32) != 0)
+                (const uint8_t *)"ng-openpgp-v1", 13, chave, 32) != 0)
         return -1;
 
     uint8_t nonce[NONCE_LEN];
@@ -632,15 +640,22 @@ static int openpgp_decrypt_recipient(
 
     uint8_t chave[SESSION_KEY_LEN];
     if (hkdf256(segredo, 32, salt, sizeof(salt),
-                (const uint8_t *)"ng-openpgp-v1", 15, chave, 32) != 0)
+                (const uint8_t *)"ng-openpgp-v1", 13, chave, 32) != 0)
         return -1;
 
     uint8_t aad[PUBKEY_LEN * 2];
     memcpy(aad, pub_e, PUBKEY_LEN);
     memcpy(aad + PUBKEY_LEN, pub_dest, PUBKEY_LEN);
 
-    return gcm_run(chave, 32, nonce, NONCE_LEN, aad, sizeof(aad),
-                   ct, SESSION_KEY_LEN, session_key, (uint8_t *)tag, 0);
+    /* gcm_run devolve a tag CALCULADA em computed; compara com a tag do pacote
+       em tempo constante (sem sobrescrever o pacote). */
+    uint8_t computed[TAG_LEN];
+    if (gcm_run(chave, 32, nonce, NONCE_LEN, aad, sizeof(aad),
+                ct, SESSION_KEY_LEN, session_key, computed, 0) != 0)
+        return -1;
+    uint8_t diff = 0;
+    for (size_t i = 0; i < TAG_LEN; i++) diff |= (uint8_t)(computed[i] ^ tag[i]);
+    return diff == 0 ? 0 : -1;
 }
 
 static NGValue ret_hex(const uint8_t *b, size_t n) { return ng_val_string_take(hex_encode(b, n)); }
@@ -870,41 +885,50 @@ static NGValue f_openpgp_decifrar(NGInterpreter *in, NGValue *args, size_t argc)
     uint8_t pub_dest[PUBKEY_LEN];
     x25519(pub_dest, priv, base);
 
+    /* Blocos de destinatario comecam em off; os dados ficam depois de TODOS
+       os blocos. O AAD dos dados e SEMPRE o primeiro bloco (multi-destinatario
+       consistente: qualquer destinatario decifra com o mesmo AAD). */
+    size_t blocks_off = off;
+    if (n_dest == 0) { free(priv); free(pacote); return ng_val_null(); }
+    if (blocks_off + (size_t)n_dest * RECIPIENT_BLK_LEN + NONCE_LEN + TAG_LEN + 1 > pl) {
+        free(priv); free(pacote); return ng_val_null();
+    }
+
     /* tentar decifrar cada bloco de destinatario ate encontrar um valido */
     uint8_t session_key[SESSION_KEY_LEN];
     int found = 0;
-    uint8_t aad_blk[RECIPIENT_BLK_LEN];
-    size_t aablen = 0;
     for (uint8_t i = 0; i < n_dest && !found; i++) {
-        if (off + RECIPIENT_BLK_LEN > pl) break;
-        if (openpgp_decrypt_recipient(priv, pacote + off, session_key) == 0) {
+        size_t boff = blocks_off + (size_t)i * RECIPIENT_BLK_LEN;
+        if (openpgp_decrypt_recipient(priv, pacote + boff, session_key) == 0) {
             found = 1;
-            memcpy(aad_blk, pacote + off, RECIPIENT_BLK_LEN);
-            aablen = RECIPIENT_BLK_LEN;
-            off += RECIPIENT_BLK_LEN;
-            break;
         }
-        off += RECIPIENT_BLK_LEN;
     }
     if (!found) { free(priv); free(pacote); return ng_val_null(); }
+
+    const uint8_t *aad_blk = pacote + blocks_off;
+    size_t aablen = RECIPIENT_BLK_LEN;
+    off = blocks_off + (size_t)n_dest * RECIPIENT_BLK_LEN;
 
     /* agora off aponta para nonce_dados[12] | ct[N] | tag[16] */
     if (off + NONCE_LEN > pl) { free(priv); free(pacote); return ng_val_null(); }
     const uint8_t *data_nonce = pacote + off; off += NONCE_LEN;
 
     size_t data_ct_len = pl - off - TAG_LEN;
-    if (data_ct_len == 0 || off + data_ct_len + TAG_LEN != pl) {
+    if (off + data_ct_len + TAG_LEN != pl) {
         free(priv); free(pacote); return ng_val_null();
     }
     const uint8_t *data_ct = pacote + off;
     const uint8_t *data_tag = pacote + off + data_ct_len;
 
-    uint8_t *claro = (uint8_t *)malloc(data_ct_len);
+    uint8_t *claro = (uint8_t *)malloc(data_ct_len > 0 ? data_ct_len : 1);
     NGValue r = ng_val_null();
+    uint8_t computed[TAG_LEN];
     if (claro &&
         gcm_run(session_key, 32, data_nonce, NONCE_LEN,
-                aad_blk, aablen, data_ct, data_ct_len, claro, (uint8_t *)data_tag, 0) == 0) {
-        r = ret_hex(claro, data_ct_len);
+                aad_blk, aablen, data_ct, data_ct_len, claro, computed, 0) == 0) {
+        uint8_t diff = 0;
+        for (size_t i = 0; i < TAG_LEN; i++) diff |= (uint8_t)(computed[i] ^ data_tag[i]);
+        if (diff == 0) r = ret_hex(claro, data_ct_len);
     }
     free(claro);
     free(priv);
@@ -912,8 +936,219 @@ static NGValue f_openpgp_decifrar(NGInterpreter *in, NGValue *args, size_t argc)
     return r;
 }
 
+/* ============================ OpenSSL (AES-256-GCM / HMAC / Convite 26) ============================ */
+static const char INVITE_ALPHA[33] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; /* 32 chars, sem 0/O/1/I */
+#define INVITE_RAW_LEN 26
+
+static char *normalize_invite_key_26(const char *in) {
+    if (!in) return NULL;
+    char *out = (char *)malloc(INVITE_RAW_LEN + 1);
+    if (!out) return NULL;
+    size_t n = 0;
+    for (size_t i = 0; in[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c == '-' || c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+        if (!isalnum(c)) { free(out); return NULL; }
+        if (n >= INVITE_RAW_LEN) { free(out); return NULL; }
+        out[n++] = (char)toupper(c);
+    }
+    if (n != INVITE_RAW_LEN) { free(out); return NULL; }
+    out[INVITE_RAW_LEN] = '\0';
+    return out;
+}
+
+static char *format_invite_key_26(const char *raw26) {
+    if (!raw26 || strlen(raw26) != INVITE_RAW_LEN) return NULL;
+    /* Formato estilo Office com 26 caracteres: XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX (5+5+5+5+6 = 26) */
+    char *fmt = (char *)malloc(INVITE_RAW_LEN + 4 + 1);
+    if (!fmt) return NULL;
+    size_t o = 0;
+    for (size_t i = 0; i < INVITE_RAW_LEN; i++) {
+        if (i == 5 || i == 10 || i == 15 || i == 20) fmt[o++] = '-';
+        fmt[o++] = raw26[i];
+    }
+    fmt[o] = '\0';
+    return fmt;
+}
+
+static NGValue f_openssl_disponivel(NGInterpreter *in, NGValue *args, size_t argc) {
+    (void)in; (void)args; (void)argc;
+#ifdef NG_HAS_OPENSSL
+    return ng_val_bool(true);
+#else
+    return ng_val_bool(false);
+#endif
+}
+
+static NGValue f_openssl_normalizar_26(NGInterpreter *in, NGValue *args, size_t argc) {
+    (void)in;
+    const char *s = ARG_STR(0);
+    if (!s) return ng_val_null();
+    char *norm = normalize_invite_key_26(s);
+    if (!norm) return ng_val_null();
+    return ng_val_string_take(norm);
+}
+
+static NGValue f_openssl_formatar_26(NGInterpreter *in, NGValue *args, size_t argc) {
+    (void)in;
+    const char *s = ARG_STR(0);
+    if (!s) return ng_val_null();
+    char *norm = normalize_invite_key_26(s);
+    if (!norm) return ng_val_null();
+    char *fmt = format_invite_key_26(norm);
+    free(norm);
+    if (!fmt) return ng_val_null();
+    return ng_val_string_take(fmt);
+}
+
+#ifdef NG_HAS_OPENSSL
+static NGValue f_openssl_chave_aleatoria(NGInterpreter *in, NGValue *args, size_t argc) {
+    (void)in; (void)args; (void)argc;
+    uint8_t key[32];
+    if (RAND_bytes(key, sizeof(key)) != 1) return ng_val_null();
+    return ret_hex(key, sizeof(key));
+}
+
+static NGValue f_openssl_gerar_convite_26(NGInterpreter *in, NGValue *args, size_t argc) {
+    (void)in; (void)args; (void)argc;
+    uint8_t rnd[INVITE_RAW_LEN];
+    if (RAND_bytes(rnd, sizeof(rnd)) != 1) return ng_val_null();
+    char raw[INVITE_RAW_LEN + 1];
+    for (size_t i = 0; i < INVITE_RAW_LEN; i++) {
+        /* 256 % 32 == 0 => sem vies de modulo */
+        raw[i] = INVITE_ALPHA[rnd[i] & 31];
+    }
+    raw[INVITE_RAW_LEN] = '\0';
+    char *fmt = format_invite_key_26(raw);
+    if (!fmt) return ng_val_null();
+    return ng_val_string_take(fmt);
+}
+
+static NGValue f_openssl_cifrar(NGInterpreter *in, NGValue *args, size_t argc) {
+    (void)in;
+    const char *chave_hex = ARG_STR(0);
+    const char *texto = ARG_STR(1);
+    if (!chave_hex || !texto) return ng_val_null();
+    size_t kl = 0;
+    uint8_t *key = hex_decode(chave_hex, &kl);
+    if (!key || kl != 32) { free(key); return ng_val_null(); }
+
+    size_t pt_len = strlen(texto);
+    uint8_t iv[12];
+    if (RAND_bytes(iv, sizeof(iv)) != 1) { free(key); return ng_val_null(); }
+
+    uint8_t *out = (uint8_t *)malloc(12 + pt_len + 16);
+    if (!out) { free(key); return ng_val_null(); }
+    memcpy(out, iv, 12);
+
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) { free(key); free(out); return ng_val_null(); }
+
+    int len = 0, total = 0, ok = 1;
+    if (EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), NULL, NULL, NULL) != 1) ok = 0;
+    if (ok && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, 12, NULL) != 1) ok = 0;
+    if (ok && EVP_EncryptInit_ex(ctx, NULL, NULL, key, iv) != 1) ok = 0;
+    if (ok && pt_len > 0 && EVP_EncryptUpdate(ctx, out + 12, &len, (const uint8_t *)texto, (int)pt_len) != 1) ok = 0;
+    if (ok) total = len;
+    if (ok && EVP_EncryptFinal_ex(ctx, out + 12 + total, &len) != 1) ok = 0;
+    if (ok) total += len;
+    if (ok && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, 16, out + 12 + total) != 1) ok = 0;
+
+    EVP_CIPHER_CTX_free(ctx);
+    OPENSSL_cleanse(key, kl);
+    free(key);
+    if (!ok) { free(out); return ng_val_null(); }
+    NGValue r = ret_hex(out, 12 + (size_t)total + 16);
+    free(out);
+    return r;
+}
+
+static NGValue f_openssl_decifrar(NGInterpreter *in, NGValue *args, size_t argc) {
+    (void)in;
+    const char *chave_hex = ARG_STR(0);
+    const char *pac_hex = ARG_STR(1);
+    if (!chave_hex || !pac_hex) return ng_val_null();
+    size_t kl = 0, pl = 0;
+    uint8_t *key = hex_decode(chave_hex, &kl);
+    uint8_t *pac = hex_decode(pac_hex, &pl);
+    if (!key || !pac || kl != 32 || pl < 12 + 16) {
+        if (key) { OPENSSL_cleanse(key, kl); free(key); }
+        free(pac);
+        return ng_val_null();
+    }
+
+    const uint8_t *iv = pac;
+    size_t ct_len = pl - 12 - 16;
+    const uint8_t *ct = pac + 12;
+    const uint8_t *tag = pac + 12 + ct_len;
+
+    char *pt = (char *)malloc(ct_len + 1);
+    if (!pt) { OPENSSL_cleanse(key, kl); free(key); free(pac); return ng_val_null(); }
+
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) { OPENSSL_cleanse(key, kl); free(key); free(pac); free(pt); return ng_val_null(); }
+
+    int len = 0, total = 0, ok = 1;
+    if (EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), NULL, NULL, NULL) != 1) ok = 0;
+    if (ok && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, 12, NULL) != 1) ok = 0;
+    if (ok && EVP_DecryptInit_ex(ctx, NULL, NULL, key, iv) != 1) ok = 0;
+    if (ok && ct_len > 0 && EVP_DecryptUpdate(ctx, (uint8_t *)pt, &len, ct, (int)ct_len) != 1) ok = 0;
+    if (ok) total = len;
+    if (ok && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, 16, (void *)tag) != 1) ok = 0;
+    if (ok && EVP_DecryptFinal_ex(ctx, (uint8_t *)pt + total, &len) <= 0) ok = 0;
+    if (ok) total += len;
+
+    EVP_CIPHER_CTX_free(ctx);
+    OPENSSL_cleanse(key, kl);
+    free(key);
+    free(pac);
+    if (!ok) { free(pt); return ng_val_null(); }
+    pt[total] = '\0';
+    return ng_val_string_take(pt);
+}
+
+static NGValue f_openssl_hmac256(NGInterpreter *in, NGValue *args, size_t argc) {
+    (void)in;
+    const char *chave_hex = ARG_STR(0);
+    const char *texto = ARG_STR(1);
+    if (!chave_hex || !texto) return ng_val_null();
+    size_t kl = 0;
+    uint8_t *key = hex_decode(chave_hex, &kl);
+    if (!key || kl == 0) { free(key); return ng_val_null(); }
+    unsigned int out_len = 0;
+    uint8_t mac[EVP_MAX_MD_SIZE];
+    unsigned char *res = HMAC(EVP_sha256(), key, (int)kl,
+                              (const unsigned char *)texto, strlen(texto),
+                              mac, &out_len);
+    OPENSSL_cleanse(key, kl);
+    free(key);
+    if (!res || out_len != 32) return ng_val_null();
+    return ret_hex(mac, 32);
+}
+
+static NGValue f_openssl_sha256(NGInterpreter *in, NGValue *args, size_t argc) {
+    (void)in;
+    const char *texto = ARG_STR(0);
+    if (!texto) return ng_val_null();
+    unsigned int out_len = 0;
+    uint8_t digest[EVP_MAX_MD_SIZE];
+    if (EVP_Digest((const unsigned char *)texto, strlen(texto),
+                   digest, &out_len, EVP_sha256(), NULL) != 1 || out_len != 32) {
+        return ng_val_null();
+    }
+    return ret_hex(digest, 32);
+}
+#else
+static NGValue f_openssl_chave_aleatoria(NGInterpreter *in, NGValue *args, size_t argc) { (void)in;(void)args;(void)argc; return ng_val_null(); }
+static NGValue f_openssl_gerar_convite_26(NGInterpreter *in, NGValue *args, size_t argc) { (void)in;(void)args;(void)argc; return ng_val_null(); }
+static NGValue f_openssl_cifrar(NGInterpreter *in, NGValue *args, size_t argc) { (void)in;(void)args;(void)argc; return ng_val_null(); }
+static NGValue f_openssl_decifrar(NGInterpreter *in, NGValue *args, size_t argc) { (void)in;(void)args;(void)argc; return ng_val_null(); }
+static NGValue f_openssl_hmac256(NGInterpreter *in, NGValue *args, size_t argc) { (void)in;(void)args;(void)argc; return ng_val_null(); }
+static NGValue f_openssl_sha256(NGInterpreter *in, NGValue *args, size_t argc) { (void)in;(void)args;(void)argc; return ng_val_null(); }
+#endif
+
 static void load_cripto(NGInterpreter *interp) {
-    NGTable *t = ng_table_new(24);
+    NGTable *t = ng_table_new(36);
     ng_table_set(t, "Sha256", ng_val_native_func("Sha256", f_sha256));
     ng_table_set(t, "Sha512", ng_val_native_func("Sha512", f_sha512));
     ng_table_set(t, "Hmac256", ng_val_native_func("Hmac256", f_hmac256));
@@ -935,6 +1170,15 @@ static void load_cripto(NGInterpreter *interp) {
     ng_table_set(t, "HexParaTexto", ng_val_native_func("HexParaTexto", f_hex2txt));
     ng_table_set(t, "HexParaBase64", ng_val_native_func("HexParaBase64", f_hex2b64));
     ng_table_set(t, "Base64ParaHex", ng_val_native_func("Base64ParaHex", f_b642hex));
+    ng_table_set(t, "OpenSSLDisponivel", ng_val_native_func("OpenSSLDisponivel", f_openssl_disponivel));
+    ng_table_set(t, "OpenSSLChaveAleatoria", ng_val_native_func("OpenSSLChaveAleatoria", f_openssl_chave_aleatoria));
+    ng_table_set(t, "OpenSSLGerarChaveConvite26", ng_val_native_func("OpenSSLGerarChaveConvite26", f_openssl_gerar_convite_26));
+    ng_table_set(t, "OpenSSLNormalizarChave26", ng_val_native_func("OpenSSLNormalizarChave26", f_openssl_normalizar_26));
+    ng_table_set(t, "OpenSSLFormatarChave26", ng_val_native_func("OpenSSLFormatarChave26", f_openssl_formatar_26));
+    ng_table_set(t, "OpenSSLCifrar", ng_val_native_func("OpenSSLCifrar", f_openssl_cifrar));
+    ng_table_set(t, "OpenSSLDecifrar", ng_val_native_func("OpenSSLDecifrar", f_openssl_decifrar));
+    ng_table_set(t, "OpenSSLHmac256", ng_val_native_func("OpenSSLHmac256", f_openssl_hmac256));
+    ng_table_set(t, "OpenSSLSha256", ng_val_native_func("OpenSSLSha256", f_openssl_sha256));
     ng_env_set(interp->globals, "Cripto", ng_val_table(t));
 }
 

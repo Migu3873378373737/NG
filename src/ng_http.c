@@ -12,6 +12,7 @@
 #include "ng_native_module.h"
 #include "ng_runtime.h"
 #include "ng_error.h"
+#include "ng_social.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,12 +61,13 @@ static void init_openssl(void) {
 /* Estruturas Internas do Servidor HTTP */
 
 typedef struct NGHttpRoute {
-    char method[16];        /* "GET", "POST", "PUT", "PATCH", "DELETE", "USE" */
-    char path[256];         /* Caminho da rota, ex: "/", "/api", "/static" */
+    char method[16];        /* "GET", "POST", "PUT", "PATCH", "DELETE", "USE", "WS" */
+    char path[256];         /* Caminho da rota, ex: "/", "/api", "/static", "/ws" */
     bool is_prefix;         /* true para rotas prefixadas / middleware / arquivos estaticos */
     bool is_static;         /* true para servir arquivos locais */
+    bool is_websocket;      /* true para rota de upgrade WebSocket */
     char base_dir[512];     /* Diretorio base para arquivos estaticos */
-    NGValue handler;        /* Funcao NG de callback (req, res) */
+    NGValue handler;        /* Funcao NG de callback (req, res) ou (ws, req) para WS */
     struct NGHttpRoute* next;
 } NGHttpRoute;
 
@@ -94,7 +96,9 @@ static NGHttpServerInstance* server_instance_new(NGInterpreter* interp) {
 }
 
 static NGHttpServerInstance* server_find_by_table(NGTable* tbl) {
-    if (!tbl) return NULL;
+    if (!tbl) {
+        return NULL;
+    }
     NGValue id_val;
     if (ng_table_get(tbl, "_server_id", &id_val) && id_val.type == NG_VAL_NUMBER) {
         size_t id = (size_t)id_val.as.number;
@@ -565,14 +569,23 @@ static NGValue native_http_request(NGInterpreter* interp, NGValue* args, size_t 
 static NGValue res_html(NGInterpreter* interp, NGValue* args, size_t arg_count) {
     NGTable* res_tbl = interp->receiver_table;
     if (!res_tbl) return ng_val_null();
-    const char* content = (arg_count >= 1 && args[0].type == NG_VAL_STRING) ? args[0].as.string : "";
+    int offset = 0;
+    if (arg_count >= 1 && args[0].type == NG_VAL_TABLE) offset = 1;
+    const char* content = (arg_count - offset >= 1 && args[offset].type == NG_VAL_STRING) ? args[offset].as.string : "";
 
     ng_table_set(res_tbl, "Body", ng_val_string(content));
-    ng_table_set(res_tbl, "StatusCode", ng_val_number(200));
+
 
     NGValue hdr_val;
     if (ng_table_get(res_tbl, "Headers", &hdr_val) && hdr_val.type == NG_VAL_TABLE) {
-        ng_table_set(hdr_val.as.table, "Content-Type", ng_val_string("text/html; charset=utf-8"));
+        /* Preserva Content-Type customizado (ex.: CSS/JS), só define text/html se ainda for o padrao */
+        NGValue ct_val;
+        bool keep = ng_table_get(hdr_val.as.table, "Content-Type", &ct_val)
+                 && ct_val.type == NG_VAL_STRING
+                 && strcmp(ct_val.as.string, "text/html; charset=utf-8") != 0;
+        if (!keep) {
+            ng_table_set(hdr_val.as.table, "Content-Type", ng_val_string("text/html; charset=utf-8"));
+        }
     }
     return ng_val_null();
 }
@@ -580,20 +593,22 @@ static NGValue res_html(NGInterpreter* interp, NGValue* args, size_t arg_count) 
 static NGValue res_json(NGInterpreter* interp, NGValue* args, size_t arg_count) {
     NGTable* res_tbl = interp->receiver_table;
     if (!res_tbl) return ng_val_null();
+    int offset = 0;
+    if (arg_count >= 1 && args[0].type == NG_VAL_TABLE) offset = 1;
 
     char* json_str = NULL;
-    if (arg_count >= 1) {
-        if (args[0].type == NG_VAL_STRING) {
-            json_str = strdup(args[0].as.string);
+    if (arg_count - offset >= 1) {
+        if (args[offset].type == NG_VAL_STRING) {
+            json_str = strdup(args[offset].as.string);
         } else {
-            json_str = ng_json_stringify(&args[0]);
+            json_str = ng_json_stringify(&args[offset]);
         }
     } else {
         json_str = strdup("{}");
     }
 
     ng_table_set(res_tbl, "Body", ng_val_string(json_str ? json_str : "{}"));
-    ng_table_set(res_tbl, "StatusCode", ng_val_number(200));
+
 
     NGValue hdr_val;
     if (ng_table_get(res_tbl, "Headers", &hdr_val) && hdr_val.type == NG_VAL_TABLE) {
@@ -606,10 +621,12 @@ static NGValue res_json(NGInterpreter* interp, NGValue* args, size_t arg_count) 
 static NGValue res_text(NGInterpreter* interp, NGValue* args, size_t arg_count) {
     NGTable* res_tbl = interp->receiver_table;
     if (!res_tbl) return ng_val_null();
-    char* content = (arg_count >= 1) ? ng_val_to_string(&args[0]) : strdup("");
+    int offset = 0;
+    if (arg_count >= 1 && args[0].type == NG_VAL_TABLE) offset = 1;
+    char* content = (arg_count - offset >= 1) ? ng_val_to_string(&args[offset]) : strdup("");
 
     ng_table_set(res_tbl, "Body", ng_val_string(content));
-    ng_table_set(res_tbl, "StatusCode", ng_val_number(200));
+
 
     NGValue hdr_val;
     if (ng_table_get(res_tbl, "Headers", &hdr_val) && hdr_val.type == NG_VAL_TABLE) {
@@ -622,20 +639,25 @@ static NGValue res_text(NGInterpreter* interp, NGValue* args, size_t arg_count) 
 static NGValue res_status(NGInterpreter* interp, NGValue* args, size_t arg_count) {
     NGTable* res_tbl = interp->receiver_table;
     if (!res_tbl) return ng_val_null();
-    if (arg_count >= 1 && args[0].type == NG_VAL_NUMBER) {
-        ng_table_set(res_tbl, "StatusCode", ng_val_number(args[0].as.number));
+    int offset = 0;
+    if (arg_count >= 1 && args[0].type == NG_VAL_TABLE) offset = 1;
+    if (arg_count - offset >= 1 && args[offset].type == NG_VAL_NUMBER) {
+        ng_table_set(res_tbl, "StatusCode", ng_val_number(args[offset].as.number));
     }
-    return ng_val_table(res_tbl); /* Permite encadeamento: res.Status(404).HTML("...") */
+    return ng_val_table(res_tbl);
 }
 
 static NGValue res_header(NGInterpreter* interp, NGValue* args, size_t arg_count) {
     NGTable* res_tbl = interp->receiver_table;
-    if (!res_tbl || arg_count < 2) return ng_val_null();
-    if (args[0].type == NG_VAL_STRING) {
+    if (!res_tbl || arg_count < 1) return ng_val_null();
+    int offset = 0;
+    if (arg_count >= 1 && args[0].type == NG_VAL_TABLE) offset = 1;
+    if (arg_count - offset < 2) return ng_val_null();
+    if (args[offset].type == NG_VAL_STRING) {
         NGValue hdr_val;
         if (ng_table_get(res_tbl, "Headers", &hdr_val) && hdr_val.type == NG_VAL_TABLE) {
-            char* val_str = ng_val_to_string(&args[1]);
-            ng_table_set(hdr_val.as.table, args[0].as.string, ng_val_string(val_str));
+            char* val_str = ng_val_to_string(&args[offset + 1]);
+            ng_table_set(hdr_val.as.table, args[offset].as.string, ng_val_string(val_str));
             free(val_str);
         }
     }
@@ -644,8 +666,11 @@ static NGValue res_header(NGInterpreter* interp, NGValue* args, size_t arg_count
 
 static NGValue res_file(NGInterpreter* interp, NGValue* args, size_t arg_count) {
     NGTable* res_tbl = interp->receiver_table;
-    if (!res_tbl || arg_count < 1 || args[0].type != NG_VAL_STRING) return ng_val_null();
-    const char* path = args[0].as.string;
+    if (!res_tbl || arg_count < 1) return ng_val_null();
+    int offset = 0;
+    if (arg_count >= 1 && args[0].type == NG_VAL_TABLE) offset = 1;
+    if (arg_count - offset < 1 || args[offset].type != NG_VAL_STRING) return ng_val_null();
+    const char* path = args[offset].as.string;
 
     size_t sz = 0;
     char* content = read_file_bytes(path, &sz);
@@ -657,7 +682,7 @@ static NGValue res_file(NGInterpreter* interp, NGValue* args, size_t arg_count) 
 
     const char* mime = get_mime_type(path);
     ng_table_set(res_tbl, "Body", ng_val_string(content));
-    ng_table_set(res_tbl, "StatusCode", ng_val_number(200));
+
 
     NGValue hdr_val;
     if (ng_table_get(res_tbl, "Headers", &hdr_val) && hdr_val.type == NG_VAL_TABLE) {
@@ -699,6 +724,7 @@ static void server_add_route(NGHttpServerInstance* s, const char* method, const 
     r->handler = ng_val_clone(&handler);
     r->next = NULL;
 
+
     if (!s->routes) {
         s->routes = r;
     } else {
@@ -711,8 +737,21 @@ static void server_add_route(NGHttpServerInstance* s, const char* method, const 
 static NGValue server_route_method(NGInterpreter* interp, NGValue* args, size_t arg_count, const char* http_method) {
     NGHttpServerInstance* s = server_find_by_table(interp->receiver_table);
     if (!s) return ng_val_null();
-    if (arg_count < 2 || args[0].type != NG_VAL_STRING) return ng_val_null();
-    server_add_route(s, http_method, args[0].as.string, args[1], false, false, NULL);
+    
+    /* Quando chamado com dois pontos (Servidor:Get(...)), args[0] eh o objeto Servidor.
+       Quando chamado com ponto (Servidor.Get(...)), args[0] eh o primeiro argumento. */
+    int arg_offset = 0;
+    if (arg_count >= 1 && args[0].type == NG_VAL_TABLE) {
+        NGValue id_val;
+        if (ng_table_get(args[0].as.table, "_server_id", &id_val) && id_val.type == NG_VAL_NUMBER) {
+            arg_offset = 1;
+        }
+    }
+    
+    if (arg_count - arg_offset < 2 || args[arg_offset].type != NG_VAL_STRING) {
+        return ng_val_null();
+    }
+    server_add_route(s, http_method, args[arg_offset].as.string, args[arg_offset + 1], false, false, NULL);
     return ng_val_table(interp->receiver_table);
 }
 
@@ -756,6 +795,40 @@ static NGValue native_server_static(NGInterpreter* interp, NGValue* args, size_t
 }
 
 /* Processamento de Requisicao do Servidor */
+
+/* Casa uma rota com parametros (:nome) contra o caminho e preenche params_tbl. */
+static bool route_match_params(const char* pattern, const char* path, NGTable* params_tbl) {
+    const char* p = pattern;
+    const char* u = path;
+    while (*p || *u) {
+        if (*p == '/') p++;
+        if (*u == '/') u++;
+        if (!*p && !*u) return true;
+        if (!*p || !*u) return false;
+        const char* p_end = strchr(p, '/');
+        const char* u_end = strchr(u, '/');
+        size_t plen = p_end ? (size_t)(p_end - p) : strlen(p);
+        size_t ulen = u_end ? (size_t)(u_end - u) : strlen(u);
+        if (plen > 0 && p[0] == ':') {
+            if (ulen == 0) return false;
+            char key[96];
+            size_t klen = plen - 1;
+            if (klen >= sizeof(key)) klen = sizeof(key) - 1;
+            memcpy(key, p + 1, klen);
+            key[klen] = '\0';
+            char val[512];
+            size_t vlen = ulen < sizeof(val) - 1 ? ulen : sizeof(val) - 1;
+            memcpy(val, u, vlen);
+            val[vlen] = '\0';
+            if (params_tbl) ng_table_set(params_tbl, key, ng_val_string(val));
+        } else {
+            if (plen != ulen || strncmp(p, u, plen) != 0) return false;
+        }
+        p += plen;
+        u += ulen;
+    }
+    return true;
+}
 
 static void handle_client_connection(NGHttpServerInstance* s, int client_fd) {
     /* Timeout de leitura */
@@ -876,6 +949,174 @@ static void handle_client_connection(NGHttpServerInstance* s, int client_fd) {
     ng_table_set(req_tbl, "Params", ng_val_table(params_tbl));
     ng_table_set(req_tbl, "JSON", ng_val_native_func("JSON", req_json_method));
 
+    /* ---- Deteccao de upgrade WebSocket (RFC 6455) ---- */
+    bool is_websocket = false;
+    NGValue upgrade_val;
+    if (ng_table_get(headers_tbl, "upgrade", &upgrade_val) &&
+        upgrade_val.type == NG_VAL_STRING &&
+        strcasecmp(upgrade_val.as.string, "websocket") == 0) {
+        is_websocket = true;
+    }
+    if (!is_websocket) {
+        NGValue upgrade_val2;
+        if (ng_table_get(headers_tbl, "Upgrade", &upgrade_val2) &&
+            upgrade_val2.type == NG_VAL_STRING &&
+            strcasecmp(upgrade_val2.as.string, "websocket") == 0) {
+            is_websocket = true;
+        }
+    }
+
+    NGValue ws_key_val;
+    bool has_ws_key = false;
+    char ws_key[256] = {0};
+    if (is_websocket) {
+        if (ng_table_get(headers_tbl, "sec-websocket-key", &ws_key_val) && ws_key_val.type == NG_VAL_STRING) {
+            strncpy(ws_key, ws_key_val.as.string, sizeof(ws_key) - 1);
+            has_ws_key = true;
+        } else if (ng_table_get(headers_tbl, "Sec-WebSocket-Key", &ws_key_val) && ws_key_val.type == NG_VAL_STRING) {
+            strncpy(ws_key, ws_key_val.as.string, sizeof(ws_key) - 1);
+            has_ws_key = true;
+        }
+    }
+
+    /* Se e WebSocket e ha rota WS correspondente, fazer handshake */
+    if (is_websocket && has_ws_key) {
+        NGHttpRoute* wr = s->routes;
+        bool ws_route_found = false;
+        while (wr) {
+            if (wr->is_websocket && strcmp(wr->path, path) == 0) {
+                ws_route_found = true;
+                break;
+            }
+            wr = wr->next;
+        }
+        if (ws_route_found) {
+            /* Gerar Sec-WebSocket-Accept */
+            uint8_t combined[512];
+            size_t klen = strlen(ws_key);
+            memcpy(combined, ws_key, klen);
+            memcpy(combined + klen, "258EAFA5-E914-47DA-95CA-C5AB0DC85B11", 37);
+            uint8_t hash[32];
+            ng_social_sha256(combined, klen + 37, hash);
+            static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            char accept[64];
+            size_t o = 0;
+            for (size_t ii = 0; ii < 20; ii += 3) {
+                uint32_t a = hash[ii];
+                uint32_t b = (ii + 1 < 20) ? hash[ii + 1] : 0;
+                uint32_t c = (ii + 2 < 20) ? hash[ii + 2] : 0;
+                uint32_t triple = (a << 16) | (b << 8) | c;
+                accept[o++] = b64[(triple >> 18) & 0x3F];
+                accept[o++] = b64[(triple >> 12) & 0x3F];
+                accept[o++] = (ii + 1 < 20) ? b64[(triple >> 6) & 0x3F] : '=';
+                accept[o++] = (ii + 2 < 20) ? b64[triple & 0x3F] : '=';
+            }
+            accept[o] = '\0';
+
+            char handshake[1024];
+            size_t hl = snprintf(handshake, sizeof(handshake),
+                "HTTP/1.1 101 Switching Protocols\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                "Sec-WebSocket-Accept: %s\r\n"
+                "Sec-WebSocket-Version: 13\r\n"
+                "Server: NG-HTTP/1.0\r\n"
+                "\r\n", accept);
+            send(client_fd, handshake, hl, 0);
+
+            /* Armazenar conexao na tabela global WS */
+            ng_social_lock();
+            int wslot = -1;
+            for (int i = 0; i < WS_MAX_CONN; i++) {
+                if (!g_ws_conns[i].usado) { wslot = i; break; }
+            }
+            if (wslot >= 0) {
+                g_ws_conns[wslot].usado = true;
+                g_ws_conns[wslot].fd = client_fd;
+                g_ws_conns[wslot].ultimo_ativo = time(NULL);
+                g_ws_count++;
+            }
+            ng_social_unlock();
+
+            /* Loop WebSocket: receber e enviar quadros */
+            uint8_t rbuf[65536];
+            size_t rbuf_len = 0;
+            while (s->is_running) {
+                struct timeval tv;
+                tv.tv_sec = 30;
+                tv.tv_usec = 0;
+                setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)(&tv), (int)sizeof(tv));
+                ssize_t n = recv(client_fd, (char*)(rbuf + rbuf_len), sizeof(rbuf) - rbuf_len - 1, 0);
+                if (n <= 0) break;
+                rbuf_len += n;
+
+                /* Processar quadros completos */
+                size_t offset = 0;
+                while (offset + 2 <= rbuf_len) {
+                    uint8_t b0 = rbuf[offset];
+                    uint8_t b1 = rbuf[offset + 1];
+                    bool final = (b0 & 0x80) != 0;
+                    bool texto = (b0 & 0x01) == 0x01;
+                    bool binario = (b0 & 0x02) == 0x02;
+                    bool mask = (b1 & 0x80) != 0;
+                    size_t len = b1 & 0x7F;
+                    size_t hdr = 2;
+                    uint8_t mask_key[4];
+                    if (len == 126) { hdr = 4; len = ((uint16_t)rbuf[offset+2] << 8) | rbuf[offset+3]; }
+                    else if (len == 127) { hdr = 10; len = 0; }
+                    if (mask) hdr += 4;
+                    if (offset + hdr + len > rbuf_len) break;
+                    if (mask) {
+                        memcpy(mask_key, rbuf + offset + hdr - 4, 4);
+                        hdr -= 4;
+                    }
+                    const uint8_t* payload = rbuf + offset + hdr;
+                    if (mask) {
+                        uint8_t* unmasked = (uint8_t*)malloc(len);
+                        for (size_t j = 0; j < len; j++) unmasked[j] = payload[j] ^ mask_key[j % 4];
+                        payload = unmasked;
+                    }
+
+                    if (!final && !texto && !binario) {
+                        if (offset + hdr + len <= rbuf_len) {
+                            offset += hdr + len;
+                            continue;
+                        }
+                    }
+
+                    /* Chamar handler NG (client_fd, req) - passa numero, nao objeto */
+                    NGValue ws_args[2];
+                    ws_args[0] = ng_val_number((double)client_fd);
+                    ws_args[1] = ng_val_table(req_tbl);
+                    s->interp->receiver_table = NULL;
+                    ng_interp_call_func(s->interp, &wr->handler, ws_args, 2);
+
+                    if (mask) free((void*)payload);
+                    offset += hdr + len;
+                }
+                if (offset > 0 && offset < rbuf_len) {
+                    memmove(rbuf, rbuf + offset, rbuf_len - offset);
+                    rbuf_len -= offset;
+                } else if (offset >= rbuf_len) {
+                    rbuf_len = 0;
+                }
+            }
+            /* Remover conexao da tabela */
+            ng_social_lock();
+            for (int i = 0; i < WS_MAX_CONN; i++) {
+                if (g_ws_conns[i].usado && g_ws_conns[i].fd == client_fd) {
+                    memset(&g_ws_conns[i], 0, sizeof(WSServerConn));
+                    g_ws_count--;
+                    break;
+                }
+            }
+            ng_social_unlock();
+            free(req_buf);
+            close(client_fd);
+            return;
+        }
+    }
+
     NGTable* res_tbl = ng_table_new(16);
     NGTable* res_headers = ng_table_new(8);
     ng_table_set(res_headers, "Content-Type", ng_val_string("text/html; charset=utf-8"));
@@ -906,6 +1147,22 @@ static void handle_client_connection(NGHttpServerInstance* s, int client_fd) {
             if (strncmp(r->path, path, plen) == 0) {
                 path_match = true;
             }
+        } else if (strchr(r->path, ':') != NULL) {
+            /* Rota com parametros: /api/users/:userId/public-key */
+            NGTable* tmp = ng_table_new(8);
+            if (route_match_params(r->path, path, tmp)) {
+                path_match = true;
+                for (size_t bi = 0; bi < tmp->size; bi++) {
+                    NGEntry* e = tmp->buckets[bi];
+                    while (e) {
+                        if (e->key && e->key[0] != '_') {
+                            ng_table_set(params_tbl, e->key, ng_val_clone(&e->value));
+                        }
+                        e = e->next;
+                    }
+                }
+            }
+            ng_table_release(tmp);
         } else {
             if (strcmp(r->path, path) == 0) {
                 path_match = true;
@@ -951,6 +1208,10 @@ static void handle_client_connection(NGHttpServerInstance* s, int client_fd) {
     }
 
     if (!route_matched) {
+        NGHttpRoute* rr = s->routes;
+        while (rr) {
+            rr = rr->next;
+        }
         ng_table_set(res_tbl, "StatusCode", ng_val_number(404));
         ng_table_set(res_tbl, "Body", ng_val_string("<h1>404 Nao Encontrado - NG Language Server</h1>"));
     }
@@ -1013,14 +1274,29 @@ static void handle_client_connection(NGHttpServerInstance* s, int client_fd) {
     close(client_fd);
 }
 
+/* Servidor.WebSocket("/caminho", Funcao(ws, req) [ ... ]) */
+static NGValue native_server_websocket(NGInterpreter* interp, NGValue* args, size_t arg_count) {
+    NGHttpServerInstance* s = server_find_by_table(interp->receiver_table);
+    if (!s || arg_count < 2 || args[0].type != NG_VAL_STRING) return ng_val_null();
+    server_add_route(s, "WS", args[0].as.string, args[1], false, false, NULL);
+    return ng_val_table(interp->receiver_table);
+}
+
 /* Servidor.Listen(port, [max_requests]) */
 static NGValue native_server_listen(NGInterpreter* interp, NGValue* args, size_t arg_count) {
     NGHttpServerInstance* s = server_find_by_table(interp->receiver_table);
     if (!s) return ng_val_null();
 
     int port = 8080;
-    if (arg_count >= 1 && args[0].type == NG_VAL_NUMBER) {
-        port = (int)args[0].as.number;
+    int offset = 0;
+    if (arg_count >= 1 && args[0].type == NG_VAL_TABLE) {
+        NGValue id_val;
+        if (ng_table_get(args[0].as.table, "_server_id", &id_val) && id_val.type == NG_VAL_NUMBER) {
+            offset = 1;
+        }
+    }
+    if (arg_count - offset >= 1 && args[offset].type == NG_VAL_NUMBER) {
+        port = (int)args[offset].as.number;
     }
     s->port = port;
 
@@ -1147,6 +1423,7 @@ static NGValue native_http_novo(NGInterpreter* interp, NGValue* args, size_t arg
     ng_table_set(server_tbl, "Use", ng_val_native_func("Use", native_server_use));
     ng_table_set(server_tbl, "ServirArquivos", ng_val_native_func("ServirArquivos", native_server_static));
     ng_table_set(server_tbl, "Static", ng_val_native_func("Static", native_server_static));
+    ng_table_set(server_tbl, "WebSocket", ng_val_native_func("WebSocket", native_server_websocket));
     ng_table_set(server_tbl, "Listen", ng_val_native_func("Listen", native_server_listen));
     ng_table_set(server_tbl, "Processar", ng_val_native_func("Processar", native_server_processar));
     ng_table_set(server_tbl, "Parar", ng_val_native_func("Parar", native_server_parar));

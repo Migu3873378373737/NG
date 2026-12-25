@@ -35,6 +35,18 @@ static sqlite3* db_from_receiver(NGInterpreter* interp) {
     return NULL;
 }
 
+/* Chamadas com dois-pontos (Banco:Consultar(...)) recebem a tabela receptora
+   como args[0]; esta funcao devolve 1 nesse caso para pular o receptor. */
+static size_t sqlite_args_offset(NGValue* args, size_t argc) {
+    if (argc >= 1 && args[0].type == NG_VAL_TABLE) {
+        NGValue marker;
+        if (ng_table_get(args[0].as.table, "_db", &marker) && marker.type == NG_VAL_STRING) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void store_last_error(NGInterpreter* interp, const char* message) {
     if (interp && interp->receiver_table) {
         ng_table_set(interp->receiver_table, "_erro", ng_val_string(message ? message : ""));
@@ -212,6 +224,8 @@ static NGValue require_string_arg(NGInterpreter* interp, NGValue* args, size_t a
 /* ------------------------------------------------------------------ */
 
 static NGValue native_sqlite_exec(NGInterpreter* interp, NGValue* args, size_t argc) {
+    size_t offset = sqlite_args_offset(args, argc);
+    args += offset; argc -= offset;
     NGValue bad = require_string_arg(interp, args, argc, 0, "a instrucao SQL");
     if (bad.type != NG_VAL_NULL) return bad;
     const NGValue* params = (argc > 1) ? &args[1] : NULL;
@@ -229,6 +243,8 @@ static NGValue native_sqlite_query(NGInterpreter* interp, NGValue* args, size_t 
 }
 
 static NGValue native_sqlite_insert(NGInterpreter* interp, NGValue* args, size_t argc) {
+    size_t offset = sqlite_args_offset(args, argc);
+    args += offset; argc -= offset;
     sqlite3* db = db_from_receiver(interp);
     NGValue bad = require_string_arg(interp, args, argc, 0, "o nome da tabela");
     if (bad.type != NG_VAL_NULL) return bad;
@@ -299,6 +315,8 @@ static NGValue native_sqlite_insert(NGInterpreter* interp, NGValue* args, size_t
 }
 
 static NGValue native_sqlite_update(NGInterpreter* interp, NGValue* args, size_t argc) {
+    size_t offset = sqlite_args_offset(args, argc);
+    args += offset; argc -= offset;
     sqlite3* db = db_from_receiver(interp);
     NGValue bad = require_string_arg(interp, args, argc, 0, "o nome da tabela");
     if (bad.type != NG_VAL_NULL) return bad;
@@ -373,6 +391,8 @@ static NGValue native_sqlite_update(NGInterpreter* interp, NGValue* args, size_t
 }
 
 static NGValue native_sqlite_delete(NGInterpreter* interp, NGValue* args, size_t argc) {
+    size_t offset = sqlite_args_offset(args, argc);
+    args += offset; argc -= offset;
     sqlite3* db = db_from_receiver(interp);
     NGValue bad = require_string_arg(interp, args, argc, 0, "o nome da tabela");
     if (bad.type != NG_VAL_NULL) return bad;
@@ -413,6 +433,8 @@ static NGValue native_sqlite_list_tables(NGInterpreter* interp, NGValue* args, s
 }
 
 static NGValue native_sqlite_structure(NGInterpreter* interp, NGValue* args, size_t argc) {
+    size_t offset = sqlite_args_offset(args, argc);
+    args += offset; argc -= offset;
     sqlite3* db = db_from_receiver(interp);
     NGValue bad = require_string_arg(interp, args, argc, 0, "o nome da tabela");
     if (bad.type != NG_VAL_NULL) return bad;
@@ -445,6 +467,8 @@ static NGValue native_sqlite_columns(NGInterpreter* interp, NGValue* args, size_
 }
 
 static NGValue native_sqlite_index(NGInterpreter* interp, NGValue* args, size_t argc) {
+    size_t offset = sqlite_args_offset(args, argc);
+    args += offset; argc -= offset;
     NGValue bad = require_string_arg(interp, args, argc, 0, "a SQL do indice");
     if (bad.type != NG_VAL_NULL) return bad;
     return sqlite_execute_sql(interp, db_from_receiver(interp), args[0].as.string, NULL);

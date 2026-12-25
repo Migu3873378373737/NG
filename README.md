@@ -10,42 +10,39 @@
   <img src="docs/assets/nexus-core.png" alt="Nexus Core — motor gráfico da NG" width="260">
 </p>
 
-Linguagem de programação independente, com identidade sintática própria, interpretador nativo, AST modular e CLI construído em **C puro (padrão ISO C11)**. A versão atual é a **NG 4.3**, que adiciona **JIT ligado por padrão**, **criptografia OpenPGP (X25519+HKDF+AES-GCM + HMAC-SHA256)** e **rasterização 3D no Direct3D 10** ao motor gráfico **Nexus Core**, mantendo tudo da 4.2 (VM de bytecode, Editor 3D, GPU Vulkan/OpenGL ES e retrocompatibilidade).
+Linguagem de programação independente, com identidade sintática própria, interpretador nativo, AST modular e CLI construído em **C puro (padrão ISO C11)**. A versão atual é a **NG 4.4**, que adiciona **JIT ligado por padrão**, **criptografia OpenPGP (X25519+HKDF+AES-GCM + HMAC-SHA256)** e **rasterização 3D no Direct3D 10** ao motor gráfico **Nexus Core**, mantendo tudo da 4.2 (VM de bytecode, Editor 3D, GPU Vulkan/OpenGL ES e retrocompatibilidade).
+
+---
+
+## Novidades da versão 4.4
+
+A versão 4.4 mantém a retrocompatibilidade com a 4.3 e adiciona:
+
+- **Módulo nativo `@social` (rede social)**: `Social.GerarId()`, `Social.GerarToken(n)`,
+  `Social.HashSenha(senha)`, `Social.VerificarSenha(senha, hash)`, `Social.TimeIsso()`,
+  `Social.TimeIssoMs()`, `Social.SessaoIniciar(res, id_usuario)`,
+  `Social.SessaoObter(req)`, `Social.SessaoDestruir(req, res)`,
+  `Social.SessaoLimpar()`, `WS.Enviar(fd, texto)`,
+  `WS.EnviarBinario(fd, hex)`, `WS.Fechar(fd)`, `WS.Aberto(fd)`,
+  `WS.Broadcast(fd_remetente, texto)`, `WS.Ids()` e `req.Multipart()`.
+- **Servidor HTTP com WebSocket nativo (`@http`)**: `Servidor.WebSocket("/caminho", Funcao(ws, req))`,
+  handshake RFC 6455, suporte a chamada com dois pontos (`obj:metodo()`) e roteamento
+  com parâmetros (`:nome`).
+- **Roteamento com parâmetros (`:nome`)**: `Servidor:Get("/usuario/:id", ...)`
+  captura automaticamente parâmetros da URL em `req.Params`.
+- **Suporte a chamada com dois pontos no SQLite**: `Banco:Consultar(...)`,
+  `Banco:Inserir(...)`, etc. recebem a tabela receptora como `args[0]`.
+- **Suporte a chamada com dois pontos nas respostas HTTP**:
+  `res:HTML(...)`, `res:JSON(...)`, `res:Texto(...)`, `res:Status(...)`,
+  `res:Header(...)`, `res:Arquivo(...)` recebem a tabela receptora.
+- **Versão 4.4** nos headers (`NG_VERSION`, `NG_REPL_VERSION`,
+  `NG_NEXUS_VERSAO`), CLI, REPL e `@info`.
 
 ---
 
 ## Novidades da versão 4.3
 
 A versão 4.3 mantém a retrocompatibilidade com a 4.2 e adiciona:
-
-- **JIT ligado por padrão**: o JIT nativo (estratégia W^X:
-  `PROT_READ|PROT_WRITE` → `mprotect` → `PROT_READ|PROT_EXEC`) está ativado
-  por padrão em plataformas aarch64. Para desativar: `NG_JIT_DISABLE=1`.
-  Em Android/Termux, se `mprotect` falhar, o JIT recua para o interpretador
-  sem matar o processo. Use `NG_JIT_DEBUG=1` para ver mensagens de status.
-- **Criptografia de ponta a ponta no módulo `@cripto`**:
-  `Cripto.OpenPGPGerarPar()`, `Cripto.OpenPGPCifrar()`,
-  `Cripto.OpenPGPDecifrar()` (X25519 key agreement + HKDF-SHA256 +
-  AES-GCM), e `Cripto.HMACAssinar()`/`Cripto.HMACVerificar()`
-  (HMAC-SHA256). Sem qualquer dependência externa (tudo puro C11).
-- **Rasterização 3D no Direct3D 10**: `src/nexus/ng_nexus_gpu_d3d10.c` com
-  loader dinâmico via `LoadLibraryA`/`GetProcAddress` (`d3d10.dll` +
-  `d3dcompiler_47.dll`), dispositivo HARDWARE com fallback WARP, shaders HLSL
-  SM4.0, VBO por malha, MRT cor+depth e readback para o framebuffer/z-buffer
-  CPU. `NG_NEXUS_RENDERIZADOR=d3d10` seleciona o backend; fallback honesto
-  para CPU com aviso em `Graphics.Erro()`.
-- **Nova biblioteca padrão `libs/d3d10/`**: `D3D10.*` namespace com `Disponivel`,
-  `Inicializar`, `Camera`, `Projecao`, `Luz`, `Ambiente`, `Limpar`, `Cubo`,
-  `Esfera`, `Cilindro`, `Plano`, `Engrenagem`, `Desenhar`, `Atualizar`, `Fechar`.
-- **Correção OpenGL ES 2.0**: exigência de `GL_OES_depth_texture` para
-  sincronização de profundidade CPU↔GPU; sem a extensão, a rasterização GPU é
-  desativada com aviso honesto e o 3D cai para CPU.
-- **Variável de ambiente `NG_NEXUS_GLES_VERSION=2|3`** para forçar a versão do
-  contexto EGL/GLES (útil para testes).
-- **Versão 4.3** nos headers (`NG_VERSION`, `NG_REPL_VERSION`,
-  `NG_NEXUS_VERSAO`), CLI, REPL e `@info`.
-
----
 
 ## Novidades da versão 4.2
 

@@ -4,7 +4,7 @@
 > interpretador nativo escrito em **C puro (padrão ISO C11)**, AST modular e CLI
 > próprio.
 
-**Versão atual do engine:** `NG Language Engine v4.3 (C11 Native Runtime)`
+**Versão atual do engine:** `NG Language Engine v4.4 (C11 Native Runtime)`
 
 > 🎬 **Editor 3D**: [`EDITOR.md`](EDITOR.md) · atalhos em
 > [`ATALHOS_EDITOR.md`](ATALHOS_EDITOR.md).
@@ -1017,27 +1017,53 @@ A 4.3 é retrocompatível com a 4.2 e adiciona:
   contexto EGL/GLES (útil para testes).
 - **Novas bibliotecas padrão `libs/d3d10/`** e atualizações em `libs/opengl/`
   e `libs/vulkan/` para refletir o backend Direct3D 10.
-- **Versão 4.3** nos headers (`NG_VERSION`, `NG_REPL_VERSION`,
+- **- **Versão 4.3** nos headers (`NG_VERSION`, `NG_REPL_VERSION`,
   `NG_NEXUS_VERSAO`), CLI, REPL e `@info`.
 - O formato do cache N3 foi invalidado automaticamente (o hash inclui a versão);
   nenhuma ação é necessária.
 
-### 19.1 Execução
+### 19.1 Versão 4.4
 
-- **Bytecode é o caminho padrão.** A AST é compilada uma vez para um chunk
-  linear (`ng_compile_ast_to_bytecode`) e executada pela VM
-  (`ng_bytecode_run`), com pilha de valores, pool de constantes e inline cache
-  de variáveis. O interpretador de AST permanece como fallback seguro e pode
-  ser forçado com `NG_USE_BYTECODE=0`.
-- **Cobertura do bytecode ampliada.** Novos opcodes cobrem `Importar`, arrays,
-  índices, campos de tabela, chamadas de método, `Loop`, incremento e soma de
-  variáveis, reduzindo o número de fallbacks.
-- **JIT desligado por padrão.** O JIT nativo continua disponível, mas não é
-  ativado automaticamente (`NG_JIT_FORCE=1` liga; `NG_JIT_DEBUG=1` mostra o
-  status).
-- **Nada foi removido.** O caminho antigo (AST) e o JIT continuam no código.
+A 4.4 é retrocompatível com a 4.3 e adiciona:
 
-### 19.2 Editor 3D
+- **Módulo nativo `@social` (rede social)**: `src/ng_social.c` com
+  `Social.GerarId()`, `Social.GerarToken(n)`, `Social.HashSenha(senha)`,
+  `Social.VerificarSenha(senha, hash)`, `Social.TimeIsso()`,
+  `Social.TimeIssoMs()`, `Social.SessaoIniciar(res, id_usuario)`,
+  `Social.SessaoObter(req)`, `Social.SessaoDestruir(req, res)`,
+  `Social.SessaoLimpar()`, `WS.Enviar(fd, texto)`,
+  `WS.EnviarBinario(fd, hex)`, `WS.Fechar(fd)`, `WS.Aberto(fd)`,
+  `WS.Broadcast(fd_remetente, texto)`, `WS.Ids()` e `req.Multipart()`.
+  Registro em `ng_native_module.c` como `"social"`.
+- **Servidor HTTP com WebSocket nativo (`@http`)**: `src/ng_http.c` com
+  `Servidor.WebSocket("/caminho", Funcao(ws, req) [ ... ])`, handshake
+  RFC 6455 (SHA-256 + Base64), loop de recepção/envio de quadros WebSocket,
+  suporte a chamada com dois pontos (`obj:metodo()`) onde `args[0]` é o
+  objeto receptor, `res:HTML/JSON/Texto/Status/Header/Arquivo` com dois
+  pontos e `Servidor:Listen(porta)` com dois pontos.
+- **Roteamento com parâmetros (`:nome`)**: `Servidor:Get("/usuario/:id", ...)`
+  captura automaticamente parâmetros da URL em `req.Params`.
+- **Suporte a chamada com dois pontos no SQLite**: `Banco:Consultar(...)`,
+  `Banco:Inserir(...)`, `Banco:Atualizar(...)`, `Banco:Deletar(...)` etc.
+  recebem a tabela receptora como `args[0]`.
+- **Suporte a chamada com dois pontos nas respostas HTTP**:
+  `res:HTML(...)`, `res:JSON(...)`, `res:Texto(...)`, `res:Status(...)`,
+  `res:Header(...)`, `res:Arquivo(...)` recebem a tabela receptora.
+- **Nova biblioteca padrão `libs/d3d10/`**: `D3D10.*` namespace com `Disponivel`,
+  `Inicializar`, `Camera`, `Projecao`, `Luz`, `Ambiente`, `Limpar`, `Cubo`,
+  `Esfera`, `Cilindro`, `Plano`, `Engrenagem`, `Desenhar`, `Atualizar`, `Fechar`.
+- **Correção OpenGL ES 2.0**: exigência de `GL_OES_depth_texture` para
+  sincronização de profundidade CPU↔GPU; sem a extensão, a rasterização GPU é
+  desativada com aviso honesto e o 3D cai para CPU.
+- **Variável de ambiente `NG_NEXUS_GLES_VERSION=2|3`** para forçar a versão do
+  contexto EGL/GLES (útil para testes).
+- **Versão 4.4** nos headers (`NG_VERSION`, `NG_REPL_VERSION`,
+  `NG_NEXUS_VERSAO`), CLI, REPL e `@info`.
+- O formato do cache N3 foi invalidado automaticamente (o hash inclui a versão);
+  nenhuma ação é necessária.
+
+
+### 19.2 Editor 3D### 19.2 Editor 3D
 
 - Novo aplicativo **`editor.ng`**, escrito em NG puro, usando o Nexus Core.
 - Viewport 3D, câmera orbital, outliner, inspector, toolbar e timeline.

@@ -30,7 +30,7 @@
 extern "C" {
 #endif
 
-#define NG_NEXUS_VERSAO "4.3"
+#define NG_NEXUS_VERSAO "4.4"
 
 /* Limites de superficie (protecao de alocacao). */
 #define NG_NEXUS_DIM_MIN 16

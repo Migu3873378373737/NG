@@ -338,7 +338,7 @@ static char* info_string(const char* key) {
     fb_init(&out);
 
     if (strcmp(key, "versao") == 0) {
-        fb_add(&out, "NG Language v4.3 (C11)");
+        fb_add(&out, "NG Language v4.4 (C11)");
     } else if (strcmp(key, "linguagem") == 0) {
         fb_add(&out, "NG — Next Generation Language");
     } else if (strcmp(key, "runtime") == 0) {

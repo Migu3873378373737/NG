@@ -12,6 +12,7 @@
 #include "ng_wacore.h"
 #include "ng_graphics.h"
 #include "ng_audio.h"
+#include "ng_social.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -86,4 +87,5 @@ void ng_native_modules_init(void) {
     ng_wacore_module_register();
     ng_graphics_module_register();
     ng_audio_module_register();
+    ng_native_module_register("social", ng_social_module_load);
 }

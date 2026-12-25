@@ -119,7 +119,7 @@ static char** argv_com_executar(int* argc_io, char** argv, const char* arquivo) 
 }
 
 static void print_help(void) {
-    printf("NG — Next Generation Language (v4.3)\n");
+    printf("NG — Next Generation Language (v4.4)\n");
     printf("Uso: ng [comando] [argumentos]\n\n");
     printf("Sem argumentos, inicia o REPL interativo (digite 'sair' ou Ctrl+D para encerrar).\n");
     printf("Ordem de resolucao: comandos/flags -> arquivos NG -> REPL.\n\n");
@@ -177,7 +177,7 @@ int main(int argc, char** argv) {
     if (strcmp(cmd, "exe") == 0) cmd = "executar";
 
     if (strcmp(cmd, "versao") == 0 || strcmp(cmd, "--version") == 0 || strcmp(cmd, "-v") == 0) {
-        printf("NG Language Engine v4.3 (C11 Native Runtime)\n");
+        printf("NG Language Engine v4.4 (C11 Native Runtime)\n");
         printf("Plataforma: Linux/Android (Termux compatible)\n");
         return 0;
     }
